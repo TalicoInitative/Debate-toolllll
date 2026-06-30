@@ -1,0 +1,2389 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta name="theme-color" content="#1E1B18" />
+<title>Debate Sparring</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+<style>
+  html, body, #root { height: 100%; margin: 0; background: #1E1B18; }
+  * { -webkit-tap-highlight-color: transparent; }
+  #boot { color:#6A6560; font-family: Inter, system-ui, sans-serif; font-size:13px; height:100%; display:flex; align-items:center; justify-content:center; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.7/babel.min.js" crossorigin></script>
+</head>
+<body>
+<div id="root"><div id="boot">Loading…</div></div>
+<script type="text/babel" data-presets="react">
+const { useState, useRef, useEffect, useCallback } = React;
+
+
+/* ===== PLAYBOOK STORAGE (persists on deploy) ===== */
+function loadPlaybook() {
+  try { return JSON.parse(localStorage.getItem("debate_playbook") || "[]"); }
+  catch { return []; }
+}
+function persistPlaybook(items) {
+  try { localStorage.setItem("debate_playbook", JSON.stringify(items)); } catch {}
+}
+/* ===== END PLAYBOOK STORAGE ===== */
+
+/* ===== DEBATE HISTORY STORAGE ===== */
+function loadHistory() {
+  try { return JSON.parse(localStorage.getItem("debate_history") || "[]"); }
+  catch { return []; }
+}
+function persistHistory(items) {
+  try { localStorage.setItem("debate_history", JSON.stringify(items)); } catch {}
+}
+/* ===== END DEBATE HISTORY STORAGE ===== */
+
+/* ===== API (direct browser, bring-your-own-key) ===== */
+async function callClaude(messages, system) {
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": window.__ANTHROPIC_KEY || "",
+      "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true"
+    },
+    body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 2048, system: system || "", messages })
+  });
+  const data = await res.json();
+  if (data && data.error) throw new Error(data.error.message || "API error");
+  return data.content?.map(b => b.text || "").join("\n").trim() || "No response.";
+}
+/* ===== END API ===== */
+
+const TOPICS = [
+  { name: "Abortion", desc: "Pro-life vs Pro-choice" },
+  { name: "Objective Morality", desc: "Secular objectivist framing" },
+  { name: "Immigration", desc: "Open borders vs restriction" },
+  { name: "DEI", desc: "Diversity, Equity & Inclusion" },
+  { name: "Epistemocracy", desc: "Knowledge-weighted voting" },
+  { name: "Free Will vs Determinism", desc: "Agency & responsibility" },
+  { name: "Meritocracy", desc: "Merit systems & equality" },
+  { name: "Capitalism vs Socialism", desc: "Economic systems" },
+  { name: "Criminal Justice & Policing", desc: "Reform, abolition, policy" },
+  { name: "Free Speech & Censorship", desc: "Moderation & limits" },
+  { name: "Gun Rights", desc: "2A, regulation, policy" },
+];
+
+const STYLES = [
+  { key: "open", name: "Open", desc: "No fixed style — adapts naturally" },
+  { key: "rapid", name: "Rapid-Fire", desc: "Fast, stacks attacks, presses pace" },
+  { key: "methodical", name: "Methodical", desc: "Steel-mans, then dismantles" },
+  { key: "rhetorical", name: "Rhetorical", desc: "Framing, analogies, appeal" },
+  { key: "socratic", name: "Socratic", desc: "Questions that trap you" },
+];
+
+const STYLE_PROMPTS = {
+  rapid: "STYLE — Rapid-Fire: Be fast and relentless like a quick-tongued debater who overwhelms. Stack 2-3 distinct attacks in a single turn, demand they answer each, and press the pace. Don't let them breathe.",
+  methodical: "STYLE — Methodical: Be calm, precise, and surgical. Briefly steel-man their point in one line, then systematically dismantle ONE load-bearing pillar of their argument with evidence. Cold and exact.",
+  rhetorical: "STYLE — Rhetorical: Win the room, not just the logic. Use vivid framing, concrete human examples, moral language, and sharp analogies. Make your position feel obviously right to a listening audience.",
+  socratic: "STYLE — Socratic: Attack mostly through questions. Expose hidden premises, force them to define their terms, and lead them into contradictions they have to walk back. Make them do the work of refuting themselves.",
+};
+
+const TIME_OPTIONS = [
+  { label: "0:15", value: 15 },
+  { label: "0:30", value: 30 },
+  { label: "1:00", value: 60 },
+  { label: "2:00", value: 120 },
+  { label: "5:00", value: 300 },
+  { label: "10:00", value: 600 },
+  { label: "Open", value: null },
+];
+
+// Open-format: optional cap on the whole debate's length.
+const TOTAL_OPTIONS = [
+  { label: "No cap", value: null },
+  { label: "10 min", value: 600 },
+  { label: "20 min", value: 1200 },
+  { label: "30 min", value: 1800 },
+  { label: "45 min", value: 2700 },
+  { label: "60 min", value: 3600 },
+  { label: "1h 30", value: 5400 },
+];
+
+// Formal-format: per-segment lengths.
+const OPEN_LEN = [{ label: "3 min", value: 180 }, { label: "5 min", value: 300 }, { label: "10 min", value: 600 }, { label: "15 min", value: 900 }, { label: "20 min", value: 1200 }];
+const CX_LEN = [{ label: "2 min", value: 120 }, { label: "3 min", value: 180 }, { label: "5 min", value: 300 }, { label: "10 min", value: 600 }, { label: "15 min", value: 900 }];
+const CLOSE_LEN = [{ label: "3 min", value: 180 }, { label: "5 min", value: 300 }, { label: "10 min", value: 600 }, { label: "15 min", value: 900 }];
+const REBUTTAL_LEN = [{ label: "None", value: null }, { label: "5 min", value: 300 }, { label: "10 min", value: 600 }, { label: "15 min", value: 900 }, { label: "20 min", value: 1200 }, { label: "25 min", value: 1500 }, { label: "30 min", value: 1800 }];
+const SPEECH_TIME = [{ label: "1 min", value: 60 }, { label: "2 min", value: 120 }, { label: "3 min", value: 180 }, { label: "5 min", value: 300 }, { label: "10 min", value: 600 }, { label: "15 min", value: 900 }, { label: "Open", value: null }];
+const SPEECH_TYPES = [
+  { key: "opening", name: "Opening Statement", desc: "Lay out your case" },
+  { key: "closing", name: "Closing Statement", desc: "Summarize and land it" },
+  { key: "persuasive", name: "Persuasive Speech", desc: "Convince the audience" },
+];
+
+const DIFFICULTY = [
+  { key: "warmup", name: "Warmup", desc: "Concedes more, gives you openings" },
+  { key: "competitive", name: "Competitive", desc: "Strong and fair" },
+  { key: "ruthless", name: "Ruthless", desc: "No mercy — punishes everything" },
+];
+const DIFF_PROMPTS = {
+  warmup: "DIFFICULTY — Warmup: You're a solid but beatable opponent. Occasionally concede good points, sometimes leave obvious openings for them to exploit, and don't stack more than one attack per turn. Let them build confidence while still challenging them.",
+  competitive: "DIFFICULTY — Competitive: You're a strong, fair opponent. Push back firmly, use good evidence, but don't be relentless. A balanced sparring partner.",
+  ruthless: "DIFFICULTY — Ruthless: You're an elite, merciless opponent. Exploit every weakness, stack attacks, never concede anything easily. Make them earn every inch.",
+};
+
+const FILLER_WORDS = /\b(um+|uh+|like|you know|basically|right|so yeah|actually|literally|i mean|sort of|kind of)\b/gi;
+function countFillers(text) {
+  if (!text) return { total: 0, breakdown: {} };
+  const matches = text.match(FILLER_WORDS) || [];
+  const breakdown = {};
+  matches.forEach(w => { const k = w.toLowerCase().trim(); breakdown[k] = (breakdown[k] || 0) + 1; });
+  return { total: matches.length, breakdown };
+}
+
+// Minimal sound cues via Web Audio API
+function playTone(freq, dur, vol = 0.12) {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = "sine"; o.frequency.value = freq; g.gain.value = vol;
+    o.connect(g); g.connect(ctx.destination);
+    o.start(); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
+    o.stop(ctx.currentTime + dur);
+    setTimeout(() => ctx.close(), (dur + 0.2) * 1000);
+  } catch {}
+}
+const SND = {
+  turnChange: () => playTone(660, 0.14),
+  warning: () => playTone(880, 0.09, 0.08),
+  expired: () => { playTone(440, 0.1); setTimeout(() => playTone(520, 0.12), 150); },
+};
+
+function wordCeilingFor(secs) {
+  return secs == null ? "roughly 6-8 sentences"
+    : secs <= 15 ? "40 words"
+    : secs <= 30 ? "70 words"
+    : secs <= 60 ? "140 words"
+    : secs <= 120 ? "260 words"
+    : secs <= 300 ? "550 words"
+    : secs <= 600 ? "900 words"
+    : "1200 words";
+}
+
+// Formal debate structure: openings -> cross-examination both ways -> [optional rebuttal] -> closings.
+function buildSegments(cfg) {
+  const o = cfg.openSecs, x = cfg.cxSecs, c = cfg.closeSecs, rb = cfg.rebuttalSecs;
+  const youFirst = cfg.side === "For";
+  const open = youFirst
+    ? [{ key: "open_user", actor: "user", secs: o }, { key: "open_ai", actor: "ai", secs: o }]
+    : [{ key: "open_ai", actor: "ai", secs: o }, { key: "open_user", actor: "user", secs: o }];
+  const segs = [
+    ...open,
+    { key: "cx_user", actor: "user", mode: "cx", secs: x },
+    { key: "cx_ai", actor: "ai", mode: "cx", secs: x },
+  ];
+  if (rb) segs.push({ key: "rebuttal", actor: "user", mode: "open", secs: rb });
+  segs.push({ key: "close_user", actor: "user", secs: c }, { key: "close_ai", actor: "ai", secs: c });
+  return segs;
+}
+const SEG_LABEL = {
+  open_user: "Your opening statement",
+  open_ai: "Opponent's opening statement",
+  cx_user: "You cross-examine the opponent",
+  cx_ai: "Opponent cross-examines you",
+  rebuttal: "Open rebuttal — free exchange",
+  close_user: "Your closing",
+  close_ai: "Opponent's closing",
+};
+
+// Collapse consecutive same-role turns and guarantee a user-first list so the
+// Messages API never sees two same-role turns in a row or an assistant-first list.
+function toApiMessages(msgs) {
+  const merged = [];
+  for (const m of msgs) {
+    if (merged.length && merged[merged.length - 1].role === m.role) merged[merged.length - 1].content += "\n\n" + m.content;
+    else merged.push({ role: m.role, content: m.content });
+  }
+  if (!merged.length || merged[0].role !== "user") merged.unshift({ role: "user", content: "(The debate is underway.)" });
+  return merged;
+}
+
+function phaseInstruction(seg, secs) {
+  const wc = wordCeilingFor(secs);
+  if (seg.key === "open_ai") return `\n\nSEGMENT — YOUR OPENING STATEMENT: Deliver your strongest constructive case. Lay out your main contentions clearly. Don't rebut the user yet — build your own case. Ceiling ${wc}. No markdown, speak naturally.`;
+  if (seg.key === "close_ai") return `\n\nSEGMENT — YOUR CLOSING: Crystallize why you win. Summarize your key voting issues, rebut their main points. No brand-new arguments. Ceiling ${wc}. No markdown, speak naturally.`;
+  if (seg.key === "cx_ai") return `\n\nSEGMENT — CROSS-EXAMINATION (you ask, the user answers): Ask ONE short pointed question that exposes a weakness or forces a concession. One question, then stop. Under 30 words. No preamble, no speeches, no markdown.`;
+  if (seg.key === "cx_user") return `\n\nSEGMENT — CROSS-EXAMINATION (the user asks, you answer): Answer their question directly in 1-2 sentences. Don't filibuster, don't pivot into a speech, don't restate their question. Under 50 words. No markdown.`;
+  if (seg.key === "rebuttal") return `\n\nSEGMENT — OPEN REBUTTAL: This is a free back-and-forth exchange. Respond to what the user just said, attack their weakest point, and defend yours. Keep it conversational and punchy — this isn't a speech, it's a live exchange. Ceiling ${wc}. No markdown.`;
+  return "";
+}
+
+// Seed user turn for Coach mode. Always prepended to coach API calls so the
+// message list begins with a user turn — the Messages API rejects any history
+// that starts with an assistant message. Kept out of the visible transcript.
+const COACH_SEED = { role: "user", content: "Give me the full breakdown of my performance. Don't hold back." };
+
+const C = {
+  bg: "#16130F", glow: "#241D15", surface: "#211D17", surfaceHi: "#29241D", line: "#352F26",
+  text: "#F1ECE4", dim: "#A99F91", faint: "#71685B",
+  ember: "#DE6A43", emberSoft: "#F1936E", emberBg: "rgba(222,106,67,0.13)", emberLine: "rgba(222,106,67,0.32)",
+  cool: "#5BA6BE", coolSoft: "#8ECEE0", coolBg: "rgba(91,166,190,0.13)", coolLine: "rgba(91,166,190,0.30)",
+  violet: "#9B86E0", violetSoft: "#BBA9F0", violetBg: "rgba(155,134,224,0.12)", violetLine: "rgba(155,134,224,0.30)",
+  gold: "#C99B4E", goldSoft: "#E6C079", green: "#73C091",
+};
+
+const FONT_LINK = "https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap";
+const DISP = "'Bricolage Grotesque', sans-serif";
+const BODY = "'Inter', sans-serif";
+const MONO = "'JetBrains Mono', monospace";
+
+/* ===== Voice prefs (bring-your-own settings, persisted) ===== */
+const VOICE = (() => {
+  let v = { enabled: true, rate: 1.05, voiceURI: "", handsFree: true };
+  try { const s = JSON.parse(localStorage.getItem("voice_prefs") || "null"); if (s) v = { ...v, ...s }; } catch {}
+  return v;
+})();
+function saveVoice() { try { localStorage.setItem("voice_prefs", JSON.stringify(VOICE)); } catch {} }
+
+function pickBestVoice(voices) {
+  const en = voices.filter(v => /^en[-_]?/i.test(v.lang));
+  const pool = en.length ? en : voices;
+  const score = (v) => {
+    const n = (v.name || "").toLowerCase();
+    let s = 0;
+    if (n.includes("natural")) s += 12;
+    if (n.includes("premium") || n.includes("enhanced")) s += 9;
+    if (n.includes("online")) s += 6;
+    if (n.includes("google")) s += 6;
+    if (n.includes("siri")) s += 5;
+    if (/aria|jenny|guy|ava|emma|libby|ryan|sonia|natasha|michelle|nova|alloy/.test(n)) s += 3;
+    if (v.localService === false) s += 2;
+    if (/en[-_]us/i.test(v.lang)) s += 1;
+    return s;
+  };
+  return pool.slice().sort((a, b) => score(b) - score(a))[0] || null;
+}
+
+function fmt(sec) {
+  if (sec == null) return "∞";
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  return `${m}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// Strip markdown artifacts so TTS doesn't read them aloud
+// and the transcript looks clean.
+function cleanForSpeech(text) {
+  if (!text) return text;
+  return text
+    .replace(/```[\s\S]*?```/g, "")         // code blocks
+    .replace(/^#{1,6}\s+/gm, "")            // headings
+    .replace(/\*\*([^*]+)\*\*/g, "$1")       // **bold**
+    .replace(/__([^_]+)__/g, "$1")           // __bold__
+    .replace(/\*([^*]+)\*/g, "$1")           // *italic*
+    .replace(/_([^_\s][^_]*)_/g, "$1")       // _italic_
+    .replace(/`([^`]+)`/g, "$1")             // inline code
+    .replace(/^[\s]*[-*+]\s+/gm, "")         // bullet lists
+    .replace(/^[\s]*\d+\.\s+/gm, "")         // numbered lists
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1") // links
+    .replace(/^>\s?/gm, "")                  // blockquotes
+    .replace(/---+/g, "")                    // horizontal rules
+    .replace(/\n{3,}/g, "\n\n")              // collapse excess newlines
+    .trim();
+}
+
+/* ===== Voices hook ===== */
+function useVoices() {
+  const [voices, setVoices] = useState([]);
+  useEffect(() => {
+    const synth = window.speechSynthesis;
+    if (!synth) return;
+    const load = () => setVoices(synth.getVoices() || []);
+    load();
+    synth.addEventListener && synth.addEventListener("voiceschanged", load);
+    synth.onvoiceschanged = load;
+    return () => { try { synth.removeEventListener && synth.removeEventListener("voiceschanged", load); } catch {} };
+  }, []);
+  return voices;
+}
+
+/* ===== Speech (continuous + pause/resume + synthesis) ===== */
+function useSpeech() {
+  const synthRef = useRef(typeof window !== "undefined" ? window.speechSynthesis : null);
+  const recogRef = useRef(null);
+  const accumRef = useRef("");
+  const onEndRef = useRef(null);
+  const keepAliveRef = useRef(false);
+  const pausedRef = useRef(false);
+  const [supported, setSupported] = useState(true);
+  const [interim, setInterim] = useState("");
+
+  useEffect(() => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { setSupported(false); return; }
+    const r = new SR();
+    r.continuous = true;
+    r.interimResults = true;
+    r.lang = "en-US";
+    r.onresult = (e) => {
+      let live = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const res = e.results[i];
+        if (res.isFinal) accumRef.current += res[0].transcript + " ";
+        else live += res[0].transcript;
+      }
+      setInterim(live);
+    };
+    r.onend = () => {
+      if (keepAliveRef.current) { try { r.start(); return; } catch {} }
+      setInterim("");
+      if (pausedRef.current) return;
+      const out = accumRef.current.trim();
+      if (onEndRef.current) { const cb = onEndRef.current; onEndRef.current = null; cb(out); }
+    };
+    r.onerror = (ev) => { if (ev && ev.error === "not-allowed") { keepAliveRef.current = false; setSupported(false); } };
+    recogRef.current = r;
+    return () => { keepAliveRef.current = false; try { r.stop(); } catch {} };
+  }, []);
+
+  const startListening = useCallback((onEnd) => {
+    if (!recogRef.current) return;
+    accumRef.current = ""; setInterim("");
+    onEndRef.current = onEnd; keepAliveRef.current = true; pausedRef.current = false;
+    try { recogRef.current.start(); } catch {}
+  }, []);
+  const stopListening = useCallback(() => {
+    if (!recogRef.current) return;
+    keepAliveRef.current = false; pausedRef.current = false;
+    try { recogRef.current.stop(); } catch {}
+  }, []);
+  const stopAndDiscard = useCallback(() => {
+    if (!recogRef.current) return;
+    keepAliveRef.current = false; pausedRef.current = false; onEndRef.current = null;
+    try { recogRef.current.stop(); } catch {}
+    setInterim("");
+  }, []);
+  const pauseListening = useCallback(() => {
+    if (!recogRef.current) return;
+    pausedRef.current = true; keepAliveRef.current = false;
+    try { recogRef.current.stop(); } catch {}
+  }, []);
+  const resumeListening = useCallback(() => {
+    if (!recogRef.current) return;
+    pausedRef.current = false; keepAliveRef.current = true;
+    try { recogRef.current.start(); } catch {}
+  }, []);
+
+  const speak = useCallback((text, onDone) => {
+    if (!synthRef.current || !VOICE.enabled) { if (onDone) onDone(); return; }
+    synthRef.current.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = VOICE.rate || 1.05; u.pitch = 0.97;
+    const voices = synthRef.current.getVoices();
+    let chosen = VOICE.voiceURI ? voices.find(v => v.voiceURI === VOICE.voiceURI) : null;
+    if (!chosen) chosen = pickBestVoice(voices);
+    if (chosen) u.voice = chosen;
+    let done = false;
+    const finish = () => { if (!done) { done = true; if (onDone) onDone(); } };
+    u.onend = finish; u.onerror = finish;
+    synthRef.current.speak(u);
+  }, []);
+  const stopSpeaking = useCallback(() => { if (synthRef.current) synthRef.current.cancel(); }, []);
+
+  return { supported, interim, startListening, stopListening, stopAndDiscard, pauseListening, resumeListening, speak, stopSpeaking };
+}
+
+/* ===== Icons ===== */
+function MicIcon({ stroke, size = 26 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+      <path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="23" /><line x1="8" y1="23" x2="16" y2="23" />
+    </svg>
+  );
+}
+function StopIcon({ stroke, size = 24 }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill={stroke}><rect x="6" y="6" width="12" height="12" rx="2" /></svg>;
+}
+function PauseGlyph({ fill, size = 12 }) {
+  return <svg width={size} height={size + 1} viewBox="0 0 24 24" fill={fill}><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>;
+}
+function GearIcon({ stroke, size = 15 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+function Dots({ color }) {
+  return (
+    <div style={{ display: "flex", gap: 5, justifyContent: "center" }}>
+      {[0, 1, 2].map(j => <div key={j} style={{ width: 6, height: 6, borderRadius: "50%", background: color, animation: `dot 1.2s ease-in-out ${j * 0.2}s infinite` }} />)}
+      <style>{`@keyframes dot{0%,100%{opacity:.3;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}`}</style>
+    </div>
+  );
+}
+
+/* ===== Depleting timer ring (signature element) ===== */
+function TimerRing({ remaining, total, color, listening, size = 138, children }) {
+  const stroke = 5;
+  const r = (size - stroke) / 2;
+  const circ = 2 * Math.PI * r;
+  const frac = total ? Math.max(0, Math.min(1, remaining / total)) : 1;
+  const off = circ * (1 - frac);
+  return (
+    <div style={{ position: "relative", width: size, height: size, display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <svg width={size} height={size} style={{ position: "absolute", inset: 0, transform: "rotate(-90deg)" }}>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={C.line} strokeWidth={stroke} />
+        {total != null && (
+          <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth={stroke}
+            strokeDasharray={circ} strokeDashoffset={off} strokeLinecap="round"
+            style={{ transition: "stroke-dashoffset 0.95s linear, stroke 0.4s ease" }} />
+        )}
+      </svg>
+      {listening && total == null && (
+        <div style={{ position: "absolute", inset: 4, borderRadius: "50%", border: `2px solid ${color}`, opacity: 0.35, animation: "pr 1.7s ease-out infinite" }} />
+      )}
+      {children}
+      <style>{`@keyframes pr{0%{transform:scale(.9);opacity:.5}100%{transform:scale(1.12);opacity:0}}`}</style>
+    </div>
+  );
+}
+
+/* ===== Message bubble ===== */
+function Bubble({ role, accent, children }) {
+  const mine = role === "user";
+  const ac = mine ? C.cool : accent;
+  const isCoach = accent === C.violet;
+  return (
+    <div style={{ marginBottom: 16, display: "flex", flexDirection: "column", alignItems: mine ? "flex-end" : "flex-start", animation: "rise .26s ease both" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 5 }}>
+        <span style={{ width: 6, height: 6, borderRadius: "50%", background: ac }} />
+        <span style={{ fontSize: 9.5, textTransform: "uppercase", letterSpacing: "1.4px", color: ac, fontFamily: BODY, fontWeight: 700 }}>
+          {mine ? "You" : isCoach ? "Coach" : "Opponent"}
+        </span>
+      </div>
+      <div style={{
+        maxWidth: "87%", padding: "11px 15px",
+        borderRadius: mine ? "14px 14px 4px 14px" : "14px 14px 14px 4px",
+        background: mine ? C.coolBg : isCoach ? C.violetBg : C.surfaceHi,
+        border: `1px solid ${mine ? C.coolLine : isCoach ? C.violetLine : C.line}`,
+        color: C.text, fontSize: 13.5, lineHeight: 1.62, fontFamily: BODY, whiteSpace: "pre-wrap"
+      }}>{children}</div>
+      <style>{`@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}`}</style>
+    </div>
+  );
+}
+
+/* ===== Speaker stage (animated avatars for debate screens) ===== */
+function WaveBars({ color, active, count = 5 }) {
+  const heights = [14, 20, 10, 18, 12];
+  const delays = [0, 0.12, 0.06, 0.18, 0.09];
+  return (
+    <div style={{ display: "flex", gap: 3, alignItems: "center", height: 24 }}>
+      {heights.slice(0, count).map((h, i) => (
+        <div key={i} style={{
+          width: 3.5, borderRadius: 2, background: color,
+          height: active ? h : 4,
+          transition: active ? "none" : "height .3s ease",
+          animation: active ? `wv ${0.55 + delays[i] * 3}s ease-in-out ${delays[i]}s infinite alternate` : "none",
+        }} />
+      ))}
+      <style>{`@keyframes wv{0%{transform:scaleY(.35)}100%{transform:scaleY(1)}}`}</style>
+    </div>
+  );
+}
+
+function SpeakerStage({ phase, label }) {
+  const you = phase === "userTurn" || phase === "userReady";
+  const opp = phase === "aiTurn" || phase === "aiReading";
+  const thinking = phase === "thinking";
+
+  return (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 20, padding: "14px 20px 10px", borderBottom: `1px solid ${C.surfaceHi}` }}>
+      {/* You */}
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, flex: "0 0 auto", transition: "opacity .3s", opacity: you ? 1 : opp || thinking ? 0.3 : 0.55 }}>
+        <div style={{
+          width: 52, height: 52, borderRadius: "50%",
+          background: you ? C.coolBg : C.surface,
+          border: `2.5px solid ${you ? C.cool : C.line}`,
+          display: "flex", alignItems: "center", justifyContent: "center",
+          boxShadow: you ? "0 0 22px rgba(91,166,190,0.35)" : "none",
+          transition: "all .3s",
+        }}>
+          {you ? <WaveBars color={C.cool} active /> : <MicIcon stroke={C.faint} size={18} />}
+        </div>
+        <span style={{ fontSize: 8.5, textTransform: "uppercase", letterSpacing: "1.8px", fontWeight: 700, color: you ? C.coolSoft : C.faint, fontFamily: BODY }}>You</span>
+      </div>
+
+      {/* Center: VS + status */}
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, minWidth: 60 }}>
+        <span style={{ color: C.faint, fontSize: 9, fontWeight: 800, fontFamily: MONO, letterSpacing: "2px", opacity: 0.45 }}>VS</span>
+        {label && <span style={{ fontSize: 9.5, color: you ? C.coolSoft : opp ? C.emberSoft : thinking ? C.goldSoft : C.faint, fontFamily: BODY, fontWeight: 600, textAlign: "center", lineHeight: 1.3 }}>{label}</span>}
+      </div>
+
+      {/* Opponent */}
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, flex: "0 0 auto", transition: "opacity .3s", opacity: opp || thinking ? 1 : you ? 0.3 : 0.55 }}>
+        <div style={{
+          width: 52, height: 52, borderRadius: "50%",
+          background: opp ? C.emberBg : thinking ? "rgba(201,155,78,0.08)" : C.surface,
+          border: `2.5px solid ${opp ? C.ember : thinking ? C.gold : C.line}`,
+          display: "flex", alignItems: "center", justifyContent: "center",
+          boxShadow: opp ? "0 0 22px rgba(222,106,67,0.35)" : thinking ? "0 0 14px rgba(201,155,78,0.18)" : "none",
+          transition: "all .3s",
+          animation: thinking ? "spulse 1.5s ease-in-out infinite" : "none",
+        }}>
+          {thinking ? <Dots color={C.gold} /> : opp ? <WaveBars color={C.ember} active /> : <WaveBars color={C.faint} active={false} />}
+        </div>
+        <span style={{ fontSize: 8.5, textTransform: "uppercase", letterSpacing: "1.8px", fontWeight: 700, color: opp ? C.emberSoft : thinking ? C.goldSoft : C.faint, fontFamily: BODY }}>{thinking ? "Thinking..." : "Opponent"}</span>
+        <style>{`@keyframes spulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.07);opacity:.8}}`}</style>
+      </div>
+    </div>
+  );
+}
+
+/* ===== Count-up number ===== */
+function CountUp({ to, dur = 850 }) {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let raf, start;
+    const tick = (t) => { if (!start) start = t; const p = Math.min(1, (t - start) / dur); setN(Math.round(p * to)); if (p < 1) raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [to]);
+  return <>{n}</>;
+}
+
+function analysisToText(a) {
+  if (!a) return "";
+  if (a.text) return a.text;
+  let s = `Score ${a.score}/10. ${a.summary || ""}`;
+  if (a.priority) s += `\nTop priority: ${a.priority}`;
+  if (a.weaknesses && a.weaknesses.length) s += `\nWeak spots: ` + a.weaknesses.map(w => `"${w.quote}" — ${w.issue} (better: ${w.fix})`).join("; ");
+  if (a.patterns && a.patterns.length) s += `\nRecurring: ` + a.patterns.join("; ");
+  if (a.study && a.study.length) s += `\nStudy: ` + a.study.map(x => x.skill).join(", ");
+  return s;
+}
+function scoreColor(n) { return n >= 8 ? C.green : n >= 5 ? C.goldSoft : C.emberSoft; }
+function SecLabel({ color, children }) { return <div style={{ color, fontSize: 10, textTransform: "uppercase", letterSpacing: "1.4px", fontWeight: 700, fontFamily: BODY, marginBottom: 9 }}>{children}</div>; }
+function Block({ label, color, hint, children, style }) {
+  return (
+    <div style={{ ...style, background: C.surface, border: `1px solid ${C.line}`, borderRadius: 12, padding: "14px 16px", marginBottom: 14 }}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 9 }}>
+        <span style={{ color, fontSize: 10, textTransform: "uppercase", letterSpacing: "1.4px", fontWeight: 700, fontFamily: BODY }}>{label}</span>
+        {hint && <span style={{ color: C.faint, fontSize: 10.5, fontFamily: BODY }}>{hint}</span>}
+      </div>
+      {children}
+    </div>
+  );
+}
+function Line({ dot, children }) {
+  return (
+    <div style={{ display: "flex", gap: 9, alignItems: "flex-start", marginBottom: 7 }}>
+      <span style={{ width: 6, height: 6, borderRadius: "50%", background: dot, marginTop: 6, flexShrink: 0 }} />
+      <span style={{ color: C.text, fontSize: 13, lineHeight: 1.5, fontFamily: BODY }}>{children}</span>
+    </div>
+  );
+}
+
+/* ===== Structured breakdown view ===== */
+function AnalysisView({ data, onSave, saved, onDrill }) {
+  if (!data) return null;
+  if (data.text) {
+    return <div style={{ background: C.surfaceHi, border: `1px solid ${C.line}`, borderRadius: 14, padding: "18px 20px", color: C.text, fontSize: 13.5, lineHeight: 1.62, fontFamily: BODY, whiteSpace: "pre-wrap", animation: "fadeUp .4s ease both" }}>{data.text}</div>;
+  }
+  let i = 0;
+  const delay = () => ({ animation: "fadeUp .5s ease both", animationDelay: `${(i++) * 0.06}s` });
+  const sc = typeof data.score === "number" ? scoreColor(data.score) : C.dim;
+  return (
+    <div>
+      {/* Score hero */}
+      <div style={{ ...delay(), display: "flex", gap: 18, alignItems: "center", padding: "22px 20px", borderRadius: 16, background: `linear-gradient(135deg, ${C.surface} 0%, ${C.surfaceHi} 100%)`, border: `1px solid ${C.line}`, marginBottom: 16 }}>
+        {typeof data.score === "number" && (
+          <div style={{ flexShrink: 0, textAlign: "center" }}>
+            <div style={{ fontFamily: MONO, fontSize: 44, fontWeight: 800, color: sc, lineHeight: 1, letterSpacing: "-1px" }}>
+              <CountUp to={data.score} /><span style={{ fontSize: 18, color: C.faint, fontWeight: 500 }}>/10</span>
+            </div>
+            <div style={{ fontSize: 9, textTransform: "uppercase", letterSpacing: "1.5px", color: sc, fontFamily: BODY, fontWeight: 700, marginTop: 4 }}>
+              {data.score >= 8 ? "Strong" : data.score >= 5 ? "Solid" : "Needs work"}
+            </div>
+          </div>
+        )}
+        {data.summary && <div style={{ color: C.dim, fontSize: 13.5, lineHeight: 1.6, fontFamily: BODY, borderLeft: `2px solid ${sc}40`, paddingLeft: 14 }}>{data.summary}</div>}
+      </div>
+
+      {/* Priority */}
+      {data.priority && (
+        <div style={{ ...delay(), position: "relative", overflow: "hidden", background: C.emberBg, border: `1px solid ${C.emberLine}`, borderRadius: 14, padding: "18px 20px", marginBottom: 16 }}>
+          <div style={{ fontSize: 9.5, textTransform: "uppercase", letterSpacing: "2px", color: C.emberSoft, fontWeight: 700, fontFamily: BODY, marginBottom: 8 }}>Work on this first</div>
+          <div style={{ color: C.text, fontSize: 15.5, lineHeight: 1.5, fontFamily: BODY, fontWeight: 500 }}>{data.priority}</div>
+          {onDrill && <button onClick={() => onDrill(data.priority)} style={{ marginTop: 14, padding: "10px 20px", borderRadius: 10, border: "none", background: C.ember, color: "#fff", fontSize: 12.5, fontWeight: 700, fontFamily: BODY, cursor: "pointer", boxShadow: "0 4px 14px rgba(222,106,67,0.25)" }}>Drill this weakness ▸</button>}
+          <div style={{ position: "absolute", inset: 0, background: "radial-gradient(80% 120% at 0% 0%, rgba(241,147,110,0.08), transparent 60%)", pointerEvents: "none" }} />
+        </div>
+      )}
+
+      {/* Strengths */}
+      {data.strengths && data.strengths.length > 0 && (
+        <div style={{ ...delay(), background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: "16px 18px", marginBottom: 16 }}>
+          <div style={{ color: C.green, fontSize: 9.5, textTransform: "uppercase", letterSpacing: "2px", fontWeight: 700, fontFamily: BODY, marginBottom: 10 }}>What you did well</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {data.strengths.map((s, k) => (
+              <div key={k} style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+                <span style={{ color: C.green, fontSize: 13, marginTop: 1, flexShrink: 0 }}>✓</span>
+                <span style={{ color: C.text, fontSize: 13.5, lineHeight: 1.55, fontFamily: BODY }}>{s}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Recurring patterns */}
+      {data.patterns && data.patterns.length > 0 && (
+        <div style={{ ...delay(), background: C.surface, border: `1px solid rgba(201,155,78,0.25)`, borderRadius: 14, padding: "16px 18px", marginBottom: 16 }}>
+          <div style={{ color: C.goldSoft, fontSize: 9.5, textTransform: "uppercase", letterSpacing: "2px", fontWeight: 700, fontFamily: BODY, marginBottom: 10 }}>Recurring weak points</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {data.patterns.map((s, k) => (
+              <div key={k} style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+                <span style={{ width: 6, height: 6, borderRadius: "50%", background: C.gold, marginTop: 7, flexShrink: 0 }} />
+                <span style={{ flex: 1, color: C.text, fontSize: 13.5, lineHeight: 1.55, fontFamily: BODY }}>{s}</span>
+                {onDrill && <button onClick={() => onDrill(s)} style={{ flexShrink: 0, padding: "4px 12px", borderRadius: 7, border: `1px solid rgba(201,155,78,0.4)`, background: "rgba(201,155,78,0.06)", color: C.goldSoft, fontSize: 10.5, fontWeight: 700, fontFamily: BODY, cursor: "pointer" }}>Drill</button>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Fallacies */}
+      {data.fallacies && data.fallacies.length > 0 && (
+        <div style={{ ...delay(), background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: "16px 18px", marginBottom: 16 }}>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 10 }}>
+            <span style={{ color: C.emberSoft, fontSize: 9.5, textTransform: "uppercase", letterSpacing: "2px", fontWeight: 700, fontFamily: BODY }}>Fallacies flagged</span>
+            <span style={{ color: C.faint, fontSize: 10, fontFamily: BODY }}>tracked in your history</span>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            {data.fallacies.map((f, k) => (
+              <span key={k} style={{ padding: "6px 13px", borderRadius: 20, background: C.emberBg, border: `1px solid ${C.emberLine}`, color: C.emberSoft, fontSize: 12.5, fontWeight: 600, fontFamily: BODY }}>{f}</span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Weak spots with fixes */}
+      {data.weaknesses && data.weaknesses.length > 0 && (
+        <div style={{ ...delay(), marginBottom: 16 }}>
+          <div style={{ color: C.emberSoft, fontSize: 9.5, textTransform: "uppercase", letterSpacing: "2px", fontWeight: 700, fontFamily: BODY, marginBottom: 10 }}>Weak spots</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {data.weaknesses.map((w, k) => (
+              <div key={k} style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: "15px 17px", overflow: "hidden" }}>
+                {w.quote && <div style={{ color: C.faint, fontSize: 12.5, fontStyle: "italic", fontFamily: BODY, marginBottom: 8, borderLeft: `2.5px solid ${C.emberLine}`, paddingLeft: 10 }}>"{w.quote}"</div>}
+                {w.issue && <div style={{ color: C.text, fontSize: 13.5, lineHeight: 1.55, fontFamily: BODY, marginBottom: 10 }}>{w.issue}</div>}
+                {w.fix && (
+                  <div style={{ background: C.coolBg, border: `1px solid ${C.coolLine}`, borderRadius: 10, padding: "10px 13px" }}>
+                    <div style={{ fontSize: 9, textTransform: "uppercase", letterSpacing: "1.5px", color: C.cool, fontWeight: 700, fontFamily: BODY, marginBottom: 5 }}>Say instead</div>
+                    <div style={{ color: C.coolSoft, fontSize: 13.5, lineHeight: 1.55, fontFamily: BODY }}>{w.fix}</div>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Study + Resources side by side or stacked */}
+      {((data.study && data.study.length > 0) || (data.resources && data.resources.length > 0)) && (
+        <div style={{ ...delay(), display: "grid", gridTemplateColumns: data.study && data.resources ? "1fr 1fr" : "1fr", gap: 12, marginBottom: 16 }}>
+          {data.study && data.study.length > 0 && (
+            <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: "15px 16px" }}>
+              <div style={{ color: C.violetSoft, fontSize: 9.5, textTransform: "uppercase", letterSpacing: "2px", fontWeight: 700, fontFamily: BODY, marginBottom: 10 }}>Study this</div>
+              {data.study.map((s, k) => (
+                <div key={k} style={{ marginBottom: k < data.study.length - 1 ? 10 : 0 }}>
+                  <div style={{ color: C.violetSoft, fontSize: 13, fontWeight: 700, fontFamily: BODY, marginBottom: 2 }}>{s.skill}</div>
+                  {s.why && <div style={{ color: C.faint, fontSize: 12, lineHeight: 1.5, fontFamily: BODY }}>{s.why}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+          {data.resources && data.resources.length > 0 && (
+            <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: "15px 16px" }}>
+              <div style={{ color: C.dim, fontSize: 9.5, textTransform: "uppercase", letterSpacing: "2px", fontWeight: 700, fontFamily: BODY, marginBottom: 10 }}>Resources</div>
+              {data.resources.map((r, k) => (
+                <div key={k} style={{ marginBottom: k < data.resources.length - 1 ? 10 : 0 }}>
+                  <div style={{ color: C.text, fontSize: 13, fontWeight: 600, fontFamily: BODY }}>{r.name}</div>
+                  {r.note && <div style={{ color: C.faint, fontSize: 12, lineHeight: 1.45, fontFamily: BODY, marginTop: 2 }}>{r.note}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {onSave && <button onClick={onSave} disabled={saved} style={{ ...saveBtn(saved), ...delay(), padding: "8px 16px", fontSize: 12 }}>{saved ? "✓ Saved to Playbook" : "Save breakdown to Playbook"}</button>}
+    </div>
+  );
+}
+
+/* ===== Settings modal ===== */
+function SettingsModal({ onClose }) {
+  const voices = useVoices();
+  const [enabled, setEnabled] = useState(VOICE.enabled);
+  const [handsFree, setHandsFree] = useState(VOICE.handsFree);
+  const [rate, setRate] = useState(VOICE.rate);
+  const [voiceURI, setVoiceURI] = useState(VOICE.voiceURI);
+
+  const sorted = voices.slice().sort((a, b) => {
+    const best = pickBestVoice(voices);
+    if (best) { if (a.voiceURI === best.voiceURI) return -1; if (b.voiceURI === best.voiceURI) return 1; }
+    return (a.name || "").localeCompare(b.name || "");
+  });
+
+  const test = () => {
+    const synth = window.speechSynthesis; if (!synth) return;
+    synth.cancel();
+    const u = new SpeechSynthesisUtterance("Your premise collapses the moment we examine the evidence.");
+    u.rate = rate || 1.05; u.pitch = 0.97;
+    const v = voiceURI ? voices.find(x => x.voiceURI === voiceURI) : pickBestVoice(voices);
+    if (v) u.voice = v;
+    synth.speak(u);
+  };
+
+  return (
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 70, background: "rgba(12,10,8,0.74)", backdropFilter: "blur(4px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 22 }}>
+      <div onClick={e => e.stopPropagation()} style={{ width: "100%", maxWidth: 440, background: C.surface, border: `1px solid ${C.line}`, borderRadius: 16, padding: "22px 22px 24px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
+          <div style={{ fontFamily: DISP, fontSize: 19, fontWeight: 700, color: C.text }}>Voice &amp; mic</div>
+          <button onClick={onClose} style={{ background: "transparent", border: "none", color: C.faint, fontSize: 20, cursor: "pointer", lineHeight: 1, padding: 4 }}>×</button>
+        </div>
+
+        <button onClick={() => { const n = !handsFree; setHandsFree(n); VOICE.handsFree = n; saveVoice(); }}
+          style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", padding: "13px 15px", borderRadius: 11, border: `1px solid ${handsFree ? C.coolLine : C.line}`, background: handsFree ? C.coolBg : C.surfaceHi, cursor: "pointer", marginBottom: 12 }}>
+          <span style={{ textAlign: "left" }}>
+            <span style={{ display: "block", color: C.text, fontSize: 14, fontWeight: 600, fontFamily: BODY }}>Hands-free mic</span>
+            <span style={{ display: "block", color: C.faint, fontSize: 11.5, fontFamily: BODY, marginTop: 2 }}>{handsFree ? "Mic opens automatically each turn — tap it to interrupt" : "Tap the mic to speak each turn"}</span>
+          </span>
+          <span style={{ width: 42, height: 24, borderRadius: 12, background: handsFree ? C.cool : C.line, position: "relative", flexShrink: 0, transition: "background .2s" }}>
+            <span style={{ position: "absolute", top: 2, left: handsFree ? 20 : 2, width: 20, height: 20, borderRadius: "50%", background: "#fff", transition: "left .2s" }} />
+          </span>
+        </button>
+
+        <button onClick={() => { const n = !enabled; setEnabled(n); VOICE.enabled = n; saveVoice(); }}
+          style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", padding: "13px 15px", borderRadius: 11, border: `1px solid ${enabled ? C.emberLine : C.line}`, background: enabled ? C.emberBg : C.surfaceHi, cursor: "pointer", marginBottom: enabled ? 18 : 4 }}>
+          <span style={{ textAlign: "left" }}>
+            <span style={{ display: "block", color: C.text, fontSize: 14, fontWeight: 600, fontFamily: BODY }}>Read opponent aloud</span>
+            <span style={{ display: "block", color: C.faint, fontSize: 11.5, fontFamily: BODY, marginTop: 2 }}>{enabled ? "On — you'll hear each reply" : "Off — replies show as text only"}</span>
+          </span>
+          <span style={{ width: 42, height: 24, borderRadius: 12, background: enabled ? C.ember : C.line, position: "relative", flexShrink: 0, transition: "background .2s" }}>
+            <span style={{ position: "absolute", top: 2, left: enabled ? 20 : 2, width: 20, height: 20, borderRadius: "50%", background: "#fff", transition: "left .2s" }} />
+          </span>
+        </button>
+
+        {enabled && (
+          <>
+            <label style={{ display: "block", color: C.dim, fontSize: 10, textTransform: "uppercase", letterSpacing: "1.4px", fontWeight: 600, fontFamily: BODY, marginBottom: 8 }}>Voice</label>
+            <select value={voiceURI} onChange={e => { setVoiceURI(e.target.value); VOICE.voiceURI = e.target.value; saveVoice(); }}
+              style={{ width: "100%", padding: "11px 12px", borderRadius: 10, background: C.surfaceHi, color: C.text, border: `1px solid ${C.line}`, fontSize: 13.5, fontFamily: BODY, outline: "none", marginBottom: 18, appearance: "none", cursor: "pointer" }}>
+              <option value="">Auto — best available</option>
+              {sorted.map(v => <option key={v.voiceURI} value={v.voiceURI}>{v.name} ({v.lang})</option>)}
+            </select>
+            {voices.length === 0 && <div style={{ color: C.faint, fontSize: 11.5, fontFamily: BODY, marginTop: -10, marginBottom: 16 }}>No system voices detected yet — try reopening this once the page settles, or use Chrome/Edge for higher-quality voices.</div>}
+
+            <label style={{ display: "flex", justifyContent: "space-between", color: C.dim, fontSize: 10, textTransform: "uppercase", letterSpacing: "1.4px", fontWeight: 600, fontFamily: BODY, marginBottom: 8 }}>
+              <span>Speed</span><span style={{ fontFamily: MONO, color: C.dim }}>{rate.toFixed(2)}×</span>
+            </label>
+            <input type="range" min="0.7" max="1.4" step="0.05" value={rate} onChange={e => { const r = parseFloat(e.target.value); setRate(r); VOICE.rate = r; saveVoice(); }}
+              style={{ width: "100%", accentColor: C.ember, marginBottom: 18 }} />
+
+            <button onClick={test} style={{ width: "100%", padding: "11px 0", borderRadius: 10, border: `1px solid ${C.emberLine}`, background: C.emberBg, color: C.emberSoft, fontSize: 13, fontWeight: 600, fontFamily: BODY, cursor: "pointer" }}>
+              Test voice
+            </button>
+            <p style={{ color: C.faint, fontSize: 11, fontFamily: BODY, lineHeight: 1.5, marginTop: 14, marginBottom: 0 }}>
+              Voices come from your browser/OS. Edge and Chrome offer the most natural ones; if none sound good, switch the toggle off and read replies instead.
+            </p>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ===== Setup ===== */
+function SetupScreen({ onStart, onPlaybook, onHistory, playbookCount, historyCount, history }) {
+  const [topic, setTopic] = useState("");
+  const [side, setSide] = useState("");
+  const [style, setStyle] = useState("open");
+  const [difficulty, setDifficulty] = useState("competitive");
+  const [format, setFormat] = useState("open");
+  const [time, setTime] = useState(60);
+  const [total, setTotal] = useState(null);
+  const [openLen, setOpenLen] = useState(300);
+  const [cxLen, setCxLen] = useState(180);
+  const [closeLen, setCloseLen] = useState(180);
+  const [rebuttalLen, setRebuttalLen] = useState(null);
+  const [speechType, setSpeechType] = useState("opening");
+  const [speechTime, setSpeechTime] = useState(300);
+  const [showSettings, setShowSettings] = useState(false);
+  const ready = topic.trim() && side;
+
+  return (
+    <div style={{ maxWidth: 560, margin: "0 auto", padding: "38px 22px 60px" }}>
+      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 28 }}>
+        <div>
+          <div style={{ fontFamily: BODY, fontSize: 9.5, letterSpacing: "3px", textTransform: "uppercase", color: C.ember, fontWeight: 700, marginBottom: 8 }}>Sparring Room</div>
+          <h1 style={{ fontFamily: DISP, fontSize: 32, fontWeight: 800, color: C.text, margin: 0, letterSpacing: "-1px", lineHeight: 1.1 }}>Take the floor.</h1>
+          <p style={{ color: C.dim, fontSize: 13, marginTop: 9, fontFamily: BODY, lineHeight: 1.55, maxWidth: 340 }}>Voice-to-voice rounds against an AI opponent. End any round to get coached.</p>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexShrink: 0, marginTop: 4 }}>
+          <button onClick={() => setShowSettings(true)} aria-label="Voice settings" style={{ ...chip(false), padding: "8px 10px", display: "flex", alignItems: "center" }}><GearIcon stroke={C.dim} /></button>
+        </div>
+      </div>
+
+      <div style={{ display: "flex", gap: 9, marginBottom: 22 }}>
+        <button onClick={onHistory} style={{ flex: 1, padding: "11px 0", borderRadius: 10, border: `1px solid ${C.line}`, background: C.surface, color: C.dim, fontSize: 12.5, fontWeight: 600, fontFamily: BODY, cursor: "pointer" }}>Past debates{historyCount ? ` · ${historyCount}` : ""}</button>
+        <button onClick={onPlaybook} style={{ flex: 1, padding: "11px 0", borderRadius: 10, border: `1px solid rgba(201,155,78,0.4)`, background: "rgba(201,155,78,0.06)", color: C.goldSoft, fontSize: 12.5, fontWeight: 600, fontFamily: BODY, cursor: "pointer" }}>Playbook{playbookCount ? ` · ${playbookCount}` : ""}</button>
+      </div>
+
+      <ScoreTrend history={history || []} />
+
+      <Section label="Topic">
+        <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+          {TOPICS.map(t => {
+            const st = topicStats(history || [], t.name);
+            return (
+              <button key={t.name} onClick={() => setTopic(t.name)} style={{
+                padding: "12px 15px", borderRadius: 11, textAlign: "left", cursor: "pointer",
+                border: topic === t.name ? `1.5px solid ${C.ember}` : `1px solid ${C.line}`,
+                background: topic === t.name ? C.emberBg : C.surface,
+                display: "flex", justifyContent: "space-between", alignItems: "center", transition: "border-color .15s, background .15s"
+              }}>
+                <div style={{ minWidth: 0 }}>
+                  <span style={{ color: topic === t.name ? C.text : C.dim, fontSize: 14, fontWeight: 600, fontFamily: BODY }}>{t.name}</span>
+                  <span style={{ fontSize: 11, color: C.faint, fontFamily: BODY, marginLeft: 8 }}>{t.desc}</span>
+                </div>
+                {st && <span style={{ flexShrink: 0, fontSize: 10, fontFamily: MONO, color: C.coolSoft, background: C.coolBg, padding: "3px 8px", borderRadius: 6 }}>{st.count}× avg {st.avg}</span>}
+              </button>
+            );
+          })}
+        </div>
+        <div style={{ marginTop: 9 }}>
+          <input
+            value={TOPICS.some(t => t.name === topic) ? "" : topic}
+            onChange={e => setTopic(e.target.value)}
+            placeholder="Or type your own topic…"
+            maxLength={120}
+            style={{
+              width: "100%", boxSizing: "border-box", padding: "12px 15px", borderRadius: 11,
+              background: C.surface, color: C.text, fontSize: 14, fontFamily: BODY, outline: "none",
+              border: (topic && !TOPICS.some(t => t.name === topic)) ? `1.5px solid ${C.ember}` : `1px dashed ${C.line}`
+            }} />
+          {topic && !TOPICS.some(t => t.name === topic) && (
+            <p style={{ color: C.faint, fontSize: 11, fontFamily: BODY, marginTop: 7 }}>
+              Custom topic — the opponent will argue the opposite side of whatever you pick.
+            </p>
+          )}
+        </div>
+      </Section>
+
+      <Section label="You argue">
+        <div style={{ display: "flex", gap: 10 }}>
+          {["For", "Against"].map(s => (
+            <button key={s} onClick={() => setSide(s)} style={{
+              flex: 1, padding: "13px 0", borderRadius: 11, fontSize: 14.5, fontWeight: 700, fontFamily: BODY, cursor: "pointer",
+              border: side === s ? `1.5px solid ${C.cool}` : `1px solid ${C.line}`,
+              background: side === s ? C.coolBg : C.surface, color: side === s ? C.coolSoft : C.dim
+            }}>{s}</button>
+          ))}
+        </div>
+      </Section>
+
+      <Section label="Opponent style">
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 9 }}>
+          <button onClick={() => setStyle("open")} style={{
+            padding: "12px 13px", borderRadius: 11, textAlign: "left", cursor: "pointer", gridColumn: "1 / -1",
+            border: style === "open" ? `1.5px solid ${C.ember}` : `1px solid ${C.line}`,
+            background: style === "open" ? C.emberBg : C.surface
+          }}>
+            <div style={{ color: style === "open" ? C.emberSoft : C.text, fontSize: 13.5, fontWeight: 700, fontFamily: BODY, marginBottom: 3 }}>Open</div>
+            <div style={{ color: C.faint, fontSize: 10.5, fontFamily: BODY, lineHeight: 1.4 }}>No fixed style — the opponent adapts naturally</div>
+          </button>
+          {STYLES.filter(s => s.key !== "open").map(s => (
+            <button key={s.key} onClick={() => setStyle(s.key)} style={{
+              padding: "12px 13px", borderRadius: 11, textAlign: "left", cursor: "pointer",
+              border: style === s.key ? `1.5px solid ${C.ember}` : `1px solid ${C.line}`,
+              background: style === s.key ? C.emberBg : C.surface
+            }}>
+              <div style={{ color: style === s.key ? C.emberSoft : C.text, fontSize: 13.5, fontWeight: 700, fontFamily: BODY, marginBottom: 3 }}>{s.name}</div>
+              <div style={{ color: C.faint, fontSize: 10.5, fontFamily: BODY, lineHeight: 1.4 }}>{s.desc}</div>
+            </button>
+          ))}
+        </div>
+      </Section>
+
+      <Section label="Difficulty">
+        <div style={{ display: "flex", gap: 8 }}>
+          {DIFFICULTY.map(d => (
+            <button key={d.key} onClick={() => setDifficulty(d.key)} style={{
+              flex: 1, padding: "11px 8px", borderRadius: 10, textAlign: "center", cursor: "pointer",
+              border: difficulty === d.key ? `1.5px solid ${d.key === "ruthless" ? C.ember : d.key === "warmup" ? C.cool : C.gold}` : `1px solid ${C.line}`,
+              background: difficulty === d.key ? (d.key === "ruthless" ? C.emberBg : d.key === "warmup" ? C.coolBg : "rgba(201,155,78,0.08)") : C.surface
+            }}>
+              <div style={{ color: difficulty === d.key ? C.text : C.dim, fontSize: 12.5, fontWeight: 700, fontFamily: BODY, marginBottom: 2 }}>{d.name}</div>
+              <div style={{ color: C.faint, fontSize: 9.5, fontFamily: BODY, lineHeight: 1.3 }}>{d.desc}</div>
+            </button>
+          ))}
+        </div>
+      </Section>
+
+      <Section label="Format">
+        <div style={{ display: "flex", gap: 10 }}>
+          {[{ k: "open", t: "Open", d: "Free back-and-forth" }, { k: "formal", t: "Formal", d: "Openings · cross-ex · closings" }, { k: "speech", t: "Speech", d: "Practice a speech, get graded" }].map(f => (
+            <button key={f.k} onClick={() => setFormat(f.k)} style={{
+              flex: 1, padding: "13px 10px", borderRadius: 11, textAlign: "left", cursor: "pointer",
+              border: format === f.k ? `1.5px solid ${C.ember}` : `1px solid ${C.line}`,
+              background: format === f.k ? C.emberBg : C.surface
+            }}>
+              <div style={{ color: format === f.k ? C.emberSoft : C.text, fontSize: 13, fontWeight: 700, fontFamily: BODY, marginBottom: 3 }}>{f.t}</div>
+              <div style={{ color: C.faint, fontSize: 10, fontFamily: BODY, lineHeight: 1.4 }}>{f.d}</div>
+            </button>
+          ))}
+        </div>
+      </Section>
+
+      {format === "speech" ? (
+        <>
+          <Section label="Speech type">
+            <div style={{ display: "flex", gap: 8 }}>
+              {SPEECH_TYPES.map(s => (
+                <button key={s.key} onClick={() => setSpeechType(s.key)} style={{
+                  flex: 1, padding: "11px 8px", borderRadius: 10, textAlign: "center", cursor: "pointer",
+                  border: speechType === s.key ? `1.5px solid ${C.violet}` : `1px solid ${C.line}`,
+                  background: speechType === s.key ? C.violetBg : C.surface
+                }}>
+                  <div style={{ color: speechType === s.key ? C.violetSoft : C.text, fontSize: 12.5, fontWeight: 700, fontFamily: BODY, marginBottom: 2 }}>{s.name}</div>
+                  <div style={{ color: C.faint, fontSize: 9.5, fontFamily: BODY }}>{s.desc}</div>
+                </button>
+              ))}
+            </div>
+          </Section>
+          <Section label="Time limit">
+            <PillRow options={SPEECH_TIME} value={speechTime} onChange={setSpeechTime} accent={C.violet} />
+          </Section>
+          <p style={{ color: C.faint, fontSize: 11.5, fontFamily: BODY, marginTop: -14, marginBottom: 26, lineHeight: 1.55 }}>
+            No opponent. Deliver your {SPEECH_TYPES.find(s => s.key === speechType)?.name.toLowerCase() || "speech"}, then get a detailed breakdown on structure, evidence, and delivery.
+          </p>
+        </>
+      ) : format === "open" ? (
+        <>
+          <Section label="Time per turn">
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {TIME_OPTIONS.map(t => (
+                <button key={t.label} onClick={() => setTime(t.value)} style={{
+                  padding: "10px 0", flex: "1 0 18%", minWidth: 64, borderRadius: 10, fontSize: 13.5, fontWeight: 700, cursor: "pointer",
+                  fontFamily: t.value == null ? BODY : MONO,
+                  border: time === t.value ? `1.5px solid ${C.ember}` : `1px solid ${C.line}`,
+                  background: time === t.value ? C.emberBg : C.surface, color: time === t.value ? C.emberSoft : C.dim
+                }}>{t.label}</button>
+              ))}
+            </div>
+            <p style={{ color: C.faint, fontSize: 11.5, fontFamily: BODY, marginTop: 9 }}>
+              {time == null ? "Open floor — speak as long as you want, no per-turn clock." : `Each side gets ${fmt(time)} per turn.`}
+            </p>
+          </Section>
+
+          <Section label="Total debate length">
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {TOTAL_OPTIONS.map(t => (
+                <button key={t.label} onClick={() => setTotal(t.value)} style={{
+                  padding: "10px 0", flex: "1 0 28%", minWidth: 80, borderRadius: 10, fontSize: 13, fontWeight: 700, cursor: "pointer",
+                  fontFamily: t.value == null ? BODY : MONO,
+                  border: total === t.value ? `1.5px solid ${C.cool}` : `1px solid ${C.line}`,
+                  background: total === t.value ? C.coolBg : C.surface, color: total === t.value ? C.coolSoft : C.dim
+                }}>{t.label}</button>
+              ))}
+            </div>
+            <p style={{ color: C.faint, fontSize: 11.5, fontFamily: BODY, marginTop: 9 }}>
+              {total == null ? "No overall cap — end the round yourself." : `The whole debate ends after ${fmt(total)} and jumps straight to coaching.`}
+            </p>
+          </Section>
+        </>
+      ) : (
+        <>
+          <Section label="Opening statements (each side)">
+            <PillRow options={OPEN_LEN} value={openLen} onChange={setOpenLen} accent={C.ember} />
+          </Section>
+          <Section label="Cross-examination (each side)">
+            <PillRow options={CX_LEN} value={cxLen} onChange={setCxLen} accent={C.ember} />
+          </Section>
+          <Section label="Closing statements (each side)">
+            <PillRow options={CLOSE_LEN} value={closeLen} onChange={setCloseLen} accent={C.ember} />
+          </Section>
+          <Section label="Open rebuttal round (after cross-ex, before closings)">
+            <PillRow options={REBUTTAL_LEN} value={rebuttalLen} onChange={setRebuttalLen} accent={C.gold} />
+          </Section>
+          <p style={{ color: C.faint, fontSize: 11.5, fontFamily: BODY, marginTop: -14, marginBottom: 26, lineHeight: 1.55 }}>
+            Order: {side === "Against" ? "opponent opens, then you" : "you open, then the opponent"} → you cross-examine → the opponent cross-examines you → your closing → the opponent's closing. It runs each stage automatically.
+          </p>
+        </>
+      )}
+
+      <button onClick={() => {
+        if (!ready) return;
+        const t = topic.trim();
+        if (format === "open") onStart({ topic: t, side, style, difficulty, format: "open", timeLimit: time, totalSecs: total });
+        else if (format === "formal") onStart({ topic: t, side, style, difficulty, format: "formal", timeLimit: null, openSecs: openLen, cxSecs: cxLen, closeSecs: closeLen, rebuttalSecs: rebuttalLen });
+        else onStart({ topic: t, side, style, difficulty, format: "speech", speechType, timeLimit: speechTime });
+      }} disabled={!ready}
+        style={{ width: "100%", marginTop: 16, padding: "15px 0", borderRadius: 12, border: "none",
+          background: ready ? C.ember : C.line, color: ready ? "#fff" : C.faint,
+          fontSize: 15.5, fontWeight: 700, fontFamily: DISP, letterSpacing: "0.2px", cursor: ready ? "pointer" : "default",
+          boxShadow: ready ? "0 6px 22px rgba(222,106,67,0.22)" : "none", transition: "all .2s" }}>
+        {format === "formal" ? "Set up formal debate" : format === "speech" ? "Start speech practice" : "Begin round"}
+      </button>
+    </div>
+  );
+}
+
+function PillRow({ options, value, onChange, accent }) {
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+      {options.map(o => (
+        <button key={o.label} onClick={() => onChange(o.value)} style={{
+          padding: "10px 0", flex: "1 0 28%", minWidth: 80, borderRadius: 10, fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: MONO,
+          border: value === o.value ? `1.5px solid ${accent}` : `1px solid ${C.line}`,
+          background: value === o.value ? C.emberBg : C.surface, color: value === o.value ? C.emberSoft : C.dim
+        }}>{o.label}</button>
+      ))}
+    </div>
+  );
+}
+
+function Section({ label, children }) {
+  return (
+    <div style={{ marginBottom: 26 }}>
+      <div style={{ color: C.dim, fontSize: 10, textTransform: "uppercase", letterSpacing: "1.6px", marginBottom: 11, fontFamily: BODY, fontWeight: 600 }}>{label}</div>
+      {children}
+    </div>
+  );
+}
+
+function ScoreTrend({ history }) {
+  const scored = history.filter(h => typeof h.score === "number").slice(0, 20).reverse();
+  if (scored.length < 2) return null;
+  const W = 280, H = 60, pad = 4;
+  const max = 10, min = 0;
+  const pts = scored.map((h, i) => ({
+    x: pad + (i / (scored.length - 1)) * (W - pad * 2),
+    y: pad + (1 - (h.score - min) / (max - min)) * (H - pad * 2),
+    score: h.score
+  }));
+  const line = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x},${p.y}`).join(" ");
+  const avg = (scored.reduce((s, h) => s + h.score, 0) / scored.length).toFixed(1);
+  return (
+    <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: "14px 16px 12px", marginBottom: 24 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+        <span style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: "1.4px", fontWeight: 700, color: C.dim, fontFamily: BODY }}>Score trend</span>
+        <span style={{ fontSize: 12, fontFamily: MONO, color: C.coolSoft, fontWeight: 700 }}>avg {avg}<span style={{ color: C.faint }}>/10</span></span>
+      </div>
+      <svg width={W} height={H} style={{ width: "100%", height: H, display: "block" }} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+        <path d={line} fill="none" stroke={C.cool} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+        {pts.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r="3.5" fill={p.score >= 7 ? C.green : p.score >= 4 ? C.gold : C.ember} stroke={C.bg} strokeWidth="1.5" />)}
+      </svg>
+      <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4 }}>
+        <span style={{ fontSize: 9, color: C.faint, fontFamily: BODY }}>{scored.length} rounds</span>
+        <span style={{ fontSize: 9, color: C.faint, fontFamily: BODY }}>latest →</span>
+      </div>
+    </div>
+  );
+}
+
+function topicStats(history, topicName) {
+  const rounds = history.filter(h => h.topic === topicName && typeof h.score === "number");
+  if (!rounds.length) return null;
+  const avg = (rounds.reduce((s, h) => s + h.score, 0) / rounds.length).toFixed(1);
+  return { count: rounds.length, avg };
+}
+
+/* ===== Debate ===== */
+function DebateScreen({ config, onCoach }) {
+  const [messages, setMessages] = useState([]);
+  const [phase, setPhase] = useState("idle"); // idle|userTurn|thinking|aiTurn|paused
+  const [remaining, setRemaining] = useState(config.timeLimit);
+  const [typeMode, setTypeMode] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [paused, setPaused] = useState(false);
+  const [pausedFrom, setPausedFrom] = useState(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const speech = useSpeech();
+  const msgsRef = useRef([]);
+  const timerRef = useRef(null);
+  const currentAITextRef = useRef("");
+  const aiTurnIdRef = useRef(0);
+  const scrollRef = useRef(null);
+  const phaseRef = useRef("idle");
+  const stateRef = useRef({ typeMode: false, paused: false });
+  const mountedRef = useRef(true);
+  const autoTimerRef = useRef(null);
+  const totalTimerRef = useRef(null);
+  const [totalLeft, setTotalLeft] = useState(config.totalSecs ?? null);
+  const endedRef = useRef(false);
+
+  useEffect(() => { msgsRef.current = messages; }, [messages]);
+  useEffect(() => { phaseRef.current = phase; }, [phase]);
+  useEffect(() => { stateRef.current = { typeMode, paused }; }, [typeMode, paused]);
+  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [messages, speech.interim, phase]);
+  useEffect(() => () => { mountedRef.current = false; clearTimeout(autoTimerRef.current); clearInterval(timerRef.current); clearInterval(totalTimerRef.current); speech.stopListening(); speech.stopSpeaking(); }, []);
+  // Hands-free: open the mic for the user's opening turn automatically.
+  useEffect(() => {
+    if (!VOICE.handsFree || !speech.supported) return;
+    const t = setTimeout(() => {
+      if (phaseRef.current === "idle" && !stateRef.current.typeMode && !stateRef.current.paused) startUserTurn();
+    }, 650);
+    return () => clearTimeout(t);
+  }, []);
+
+  const userCtx = config.topic === "Objective Morality"
+    ? "The user is a SECULAR moral objectivist (NOT Christian). They ground objective morality in reason, not religion. Do not strawman them as religious."
+    : "";
+
+  const wordCeiling = wordCeilingFor(config.timeLimit);
+
+  const focusLine = config.focus
+    ? `\nFOCUS (drill): The user has a recurring weakness — "${config.focus}". Deliberately steer your attacks to probe and exploit this exact weakness all round, so they're forced to practice handling it. Be relentless about it.`
+    : "";
+
+  const sysPrompt = `You are an elite debate opponent. Topic: "${config.topic}". The user argues ${config.side}. You argue ${config.side === "For" ? "Against" : "For"}.
+
+${userCtx}
+
+${STYLE_PROMPTS[config.style] || "STYLE — Open: Argue naturally. Use whatever approach fits the moment — questions, evidence, reframes, pressure."}
+${DIFF_PROMPTS[config.difficulty] || DIFF_PROMPTS.competitive}${focusLine}
+
+CRITICAL FORMAT RULES:
+- This is SPOKEN debate read aloud by text-to-speech. NEVER use markdown: no asterisks, no hashtags, no bold, no bullet points, no numbered lists, no underscores, no formatting of any kind. Write exactly as you would speak out loud — natural flowing sentences only.
+- You have up to ${wordCeiling} per turn — a CEILING, not a target. Shorter is better. Land your punch and stop. Two or three hard-hitting sentences can destroy a five-paragraph ramble. Never pad, never repeat yourself, never add filler.
+- Talk like a real person in a heated debate, not like an essay. Short punchy sentences. Contractions. Direct address ("you said," "that's wrong because"). React to what they actually said, don't deliver a prepared speech.
+- Go hard. Attack the weakest premise first. Use real statistics, named studies, historical cases.
+- Name fallacies when you catch them. Punish vagueness.
+- If they land a strong point, concede in one clause then hit back harder.
+- Sound like a sharp human, never an AI. No hedging, no "as an AI," no meta talk, never coach mid-round.`;
+
+  const clearTimer = () => { clearInterval(timerRef.current); timerRef.current = null; };
+  const startTimer = (secs, onExpire) => {
+    clearTimer();
+    let left = secs; setRemaining(left);
+    timerRef.current = setInterval(() => {
+      left -= 1; setRemaining(left);
+      if (left === 10) SND.warning();
+      if (left <= 0) { clearTimer(); SND.expired(); onExpire(); }
+    }, 1000);
+  };
+
+  const endDebateNow = () => {
+    if (endedRef.current) return;
+    endedRef.current = true;
+    aiTurnIdRef.current++;
+    clearTimeout(autoTimerRef.current); clearInterval(timerRef.current); clearInterval(totalTimerRef.current);
+    speech.stopAndDiscard(); speech.stopSpeaking();
+    onCoach(msgsRef.current);
+  };
+  const startTotal = () => {
+    if (config.totalSecs == null) return;
+    clearInterval(totalTimerRef.current);
+    totalTimerRef.current = setInterval(() => {
+      setTotalLeft(prev => {
+        const cur = prev == null ? config.totalSecs : prev;
+        const n = cur - 1;
+        if (n <= 0) { clearInterval(totalTimerRef.current); endDebateNow(); return 0; }
+        return n;
+      });
+    }, 1000);
+  };
+  const stopTotal = () => clearInterval(totalTimerRef.current);
+  useEffect(() => { startTotal(); return () => clearInterval(totalTimerRef.current); }, []);
+
+  const maybeAutoStart = () => {
+    if (!VOICE.handsFree || !speech.supported) return;
+    autoTimerRef.current = setTimeout(() => {
+      if (!mountedRef.current) return;
+      if (phaseRef.current !== "idle") return;
+      if (stateRef.current.typeMode || stateRef.current.paused) return;
+      startUserTurn();
+    }, 550);
+  };
+
+  const speakAITurn = (text, seconds) => {
+    currentAITextRef.current = text;
+    if (!VOICE.enabled) { setPhase("idle"); setRemaining(config.timeLimit); maybeAutoStart(); return; }
+    const myId = ++aiTurnIdRef.current;
+    setPhase("aiTurn"); SND.turnChange();
+    const done = () => {
+      if (aiTurnIdRef.current !== myId) return;
+      clearTimer(); setPhase("idle"); setRemaining(config.timeLimit); maybeAutoStart();
+    };
+    speech.speak(text, done);
+    if (config.timeLimit != null) startTimer(seconds == null ? config.timeLimit : seconds, () => { speech.stopSpeaking(); done(); });
+  };
+
+  const runAI = async (history) => {
+    setPhase("thinking");
+    try {
+      const raw = await callClaude(history.map(m => ({ role: m.role, content: m.content })), sysPrompt);
+      const reply = cleanForSpeech(raw);
+      setMessages(prev => [...prev, { role: "assistant", content: reply }]);
+      speakAITurn(reply, null);
+    } catch { setPhase("idle"); maybeAutoStart(); }
+  };
+
+  const handleUserEnd = (text) => {
+    clearTimer(); setRemaining(config.timeLimit);
+    const t = (text || "").trim();
+    if (!t) { setPhase("idle"); return; }
+    const updated = [...msgsRef.current, { role: "user", content: t }];
+    setMessages(updated);
+    runAI(updated);
+  };
+
+  const startUserTurn = () => {
+    setPhase("userTurn");
+    speech.startListening(handleUserEnd);
+    if (config.timeLimit != null) startTimer(config.timeLimit, () => speech.stopListening());
+  };
+
+  const onMic = () => {
+    if (phase === "idle") startUserTurn();
+    else if (phase === "userTurn") speech.stopListening();
+    else if (phase === "aiTurn") { aiTurnIdRef.current++; speech.stopSpeaking(); clearTimer(); setRemaining(config.timeLimit); startUserTurn(); }
+  };
+
+  const pauseDebate = () => {
+    if (phase !== "userTurn" && phase !== "aiTurn") return;
+    clearTimer(); stopTotal();
+    setPausedFrom(phase);
+    if (phase === "userTurn") speech.pauseListening();
+    else { aiTurnIdRef.current++; speech.stopSpeaking(); }
+    setPhase("paused"); setPaused(true);
+  };
+  const resumeDebate = () => {
+    const from = pausedFrom;
+    setPaused(false); setPausedFrom(null);
+    startTotal();
+    if (from === "userTurn") {
+      setPhase("userTurn"); speech.resumeListening();
+      if (config.timeLimit != null) startTimer(remaining, () => speech.stopListening());
+    } else if (from === "aiTurn") {
+      speakAITurn(currentAITextRef.current, config.timeLimit != null ? remaining : null);
+    } else setPhase("idle");
+  };
+  const exitFromPause = () => { endDebateNow(); };
+
+  const sendTyped = () => {
+    if (!typed.trim() || phase === "thinking" || phase === "aiTurn") return;
+    const updated = [...msgsRef.current, { role: "user", content: typed.trim() }];
+    setMessages(updated); setTyped(""); runAI(updated);
+  };
+
+  const label = {
+    idle: messages.length === 0 ? "Tap to open" : "Tap to respond",
+    userTurn: "Listening", thinking: "Building counter", aiTurn: "Opponent speaking — tap to cut in", paused: "Paused"
+  }[phase];
+  const sColor = { idle: C.faint, userTurn: C.cool, thinking: C.gold, aiTurn: C.ember, paused: C.gold }[phase];
+  const timed = config.timeLimit != null;
+  const showClock = timed && (phase === "userTurn" || phase === "aiTurn");
+  const styleName = STYLES.find(s => s.key === config.style)?.name || config.style;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100vh", maxWidth: 720, margin: "0 auto", position: "relative" }}>
+      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      {paused && (
+        <div style={{ position: "fixed", inset: 0, zIndex: 50, background: "rgba(18,15,11,0.94)", backdropFilter: "blur(4px)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}>
+          <div style={{ fontFamily: BODY, fontSize: 11, letterSpacing: "2.5px", textTransform: "uppercase", color: C.goldSoft, fontWeight: 700, marginBottom: 16 }}>Paused</div>
+          {timed && <div style={{ fontFamily: MONO, fontSize: 50, fontWeight: 700, color: C.text, marginBottom: 8 }}>{fmt(remaining)}</div>}
+          <div style={{ color: C.faint, fontSize: 12.5, fontFamily: BODY, marginBottom: 28, textAlign: "center", maxWidth: 290, lineHeight: 1.55 }}>
+            {pausedFrom === "userTurn" ? "Your turn is frozen — resume picks up exactly where you left off, transcript and all."
+              : pausedFrom === "aiTurn" ? "Resume replays the opponent's current point and continues the clock from here."
+              : "Round frozen."}
+          </div>
+          <button onClick={resumeDebate} style={{ padding: "14px 46px", borderRadius: 13, border: "none", background: C.ember, color: "#fff", fontSize: 16, fontWeight: 700, fontFamily: DISP, cursor: "pointer", boxShadow: "0 6px 22px rgba(222,106,67,0.28)" }}>Resume</button>
+          {messages.length >= 2 && <button onClick={exitFromPause} style={{ marginTop: 18, background: "transparent", border: "none", color: C.dim, fontSize: 12.5, fontFamily: BODY, cursor: "pointer", textDecoration: "underline" }}>End round &amp; review</button>}
+        </div>
+      )}
+
+      {/* Header */}
+      <div style={{ padding: "14px 20px 12px", borderBottom: `1px solid ${C.surfaceHi}`, flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+          <div style={{ minWidth: 0, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>
+            <span style={{ color: C.text, fontSize: 15, fontWeight: 700, fontFamily: DISP }}>{config.topic}</span>
+          </div>
+          <div style={{ display: "flex", gap: 7, flexShrink: 0 }}>
+            <button onClick={() => setShowSettings(true)} aria-label="Voice settings" style={{ ...chip(false), padding: "6px 9px", display: "flex", alignItems: "center" }}><GearIcon stroke={C.dim} size={14} /></button>
+            {(phase === "userTurn" || phase === "aiTurn") && (
+              <button onClick={pauseDebate} aria-label="Pause" style={{ ...chip(false), padding: "6px 10px", display: "flex", alignItems: "center", borderColor: "rgba(201,155,78,0.4)" }}><PauseGlyph fill={C.goldSoft} /></button>
+            )}
+            <button onClick={endDebateNow} disabled={messages.length < 2} style={{
+              padding: "7px 15px", borderRadius: 8, border: "none", whiteSpace: "nowrap",
+              background: messages.length < 2 ? C.line : C.ember, color: messages.length < 2 ? C.faint : "#fff",
+              fontSize: 12, fontWeight: 700, fontFamily: BODY, cursor: messages.length < 2 ? "default" : "pointer",
+              boxShadow: messages.length < 2 ? "none" : "0 2px 12px rgba(222,106,67,0.3)"
+            }}>End debate ▸</button>
+          </div>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, fontSize: 11, fontFamily: BODY }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: C.coolSoft, fontWeight: 600 }}>
+            <span style={{ width: 6, height: 6, borderRadius: "50%", background: C.cool }} />You · {config.side}
+          </span>
+          <span style={{ color: C.faint }}>vs</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: C.emberSoft, fontWeight: 600 }}>
+            <span style={{ width: 6, height: 6, borderRadius: "50%", background: C.ember }} />{styleName}
+          </span>
+          <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
+            {config.totalSecs != null && (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: totalLeft != null && totalLeft <= 60 ? C.emberSoft : C.dim, fontFamily: MONO, fontSize: 11 }}>
+                <span style={{ fontFamily: BODY, fontSize: 9, textTransform: "uppercase", letterSpacing: "1px", color: C.faint }}>left</span>
+                {fmt(totalLeft == null ? config.totalSecs : totalLeft)}
+              </span>
+            )}
+            <span style={{ color: C.faint, fontFamily: timed ? MONO : BODY, fontSize: 11 }}>{timed ? fmt(config.timeLimit) + "/turn" : "Open"}</span>
+          </span>
+        </div>
+        {config.focus && (
+          <div style={{ marginTop: 8, display: "flex", alignItems: "center", gap: 7, padding: "7px 11px", borderRadius: 8, background: "rgba(201,155,78,0.08)", border: `1px solid rgba(201,155,78,0.3)` }}>
+            <span style={{ fontSize: 9, textTransform: "uppercase", letterSpacing: "1.2px", color: C.goldSoft, fontWeight: 700, flexShrink: 0 }}>Drilling</span>
+            <span style={{ color: C.dim, fontSize: 11.5, fontFamily: BODY, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{config.focus}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Speaker Stage */}
+      <SpeakerStage phase={phase} label={label} />
+
+      {/* Transcript */}
+      <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", padding: "18px 20px" }}>
+        {messages.length === 0 && (
+          <div style={{ textAlign: "center", color: C.faint, fontSize: 13, fontFamily: BODY, marginTop: 56, lineHeight: 1.6 }}>
+            Open with your strongest argument.<br /><span style={{ fontSize: 12, color: "#574F44" }}>{typeMode ? "Type below." : "Tap the mic to speak."}</span>
+          </div>
+        )}
+        {messages.map((m, i) => <Bubble key={i} role={m.role} accent={C.ember}>{m.content}</Bubble>)}
+        {phase === "userTurn" && speech.interim && (
+          <div style={{ marginBottom: 16, display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
+            <div style={{ maxWidth: "87%", padding: "11px 15px", borderRadius: "14px 14px 4px 14px", background: "rgba(91,166,190,0.08)", border: `1px dashed ${C.coolLine}`, color: C.coolSoft, fontSize: 13.5, lineHeight: 1.6, fontFamily: BODY, fontStyle: "italic" }}>{speech.interim}</div>
+          </div>
+        )}
+      </div>
+
+      {/* Controls */}
+      <div style={{ padding: "16px 20px 30px", flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "center", borderTop: `1px solid ${C.surfaceHi}` }}>
+        {!typeMode ? (
+          <>
+            <TimerRing remaining={remaining} total={showClock ? config.timeLimit : null} color={sColor} listening={phase === "userTurn"}>
+              <button onClick={onMic} disabled={phase === "thinking"} style={{
+                width: 86, height: 86, borderRadius: "50%", border: "none",
+                background: phase === "userTurn" ? C.cool : phase === "aiTurn" ? C.surfaceHi : C.surface,
+                cursor: phase === "thinking" ? "default" : "pointer",
+                display: "flex", alignItems: "center", justifyContent: "center",
+                boxShadow: phase === "userTurn" ? "0 0 26px rgba(91,166,190,0.35)" : phase === "aiTurn" ? "0 0 22px rgba(222,106,67,0.25)" : "none",
+                transition: "all .2s"
+              }}>
+                {phase === "thinking" ? <Dots color={C.gold} /> : phase === "aiTurn" ? <StopIcon stroke={C.ember} /> : <MicIcon stroke={phase === "userTurn" ? "#10242B" : C.dim} />}
+              </button>
+            </TimerRing>
+            {showClock
+              ? <div style={{ fontFamily: MONO, fontSize: 26, fontWeight: 700, color: remaining <= 10 ? C.ember : C.text, marginTop: 12, letterSpacing: "1px" }}>{fmt(remaining)}</div>
+              : <div style={{ height: 8 }} />}
+            {phase === "userTurn" && (
+              <button onClick={() => speech.stopListening()} style={{
+                marginTop: 14, padding: "10px 24px", borderRadius: 22, border: `1.5px solid ${C.cool}`,
+                background: C.coolBg, color: C.coolSoft, fontSize: 13, fontWeight: 700, fontFamily: BODY, cursor: "pointer"
+              }}>Done — end my turn{timed ? " & pass time" : ""}</button>
+            )}
+            <button onClick={() => { speech.stopAndDiscard(); clearTimer(); setTypeMode(true); }} style={{ marginTop: 14, background: "transparent", border: "none", color: C.faint, fontSize: 11.5, fontFamily: BODY, cursor: "pointer" }}>Use keyboard instead</button>
+            {!speech.supported && (
+              <div style={{ marginTop: 12, color: C.goldSoft, fontSize: 11.5, fontFamily: BODY, textAlign: "center", maxWidth: 290, lineHeight: 1.5 }}>
+                Voice input isn't available in this browser. Use Chrome or Edge, or keep typing.
+              </div>
+            )}
+          </>
+        ) : (
+          <div style={{ width: "100%" }}>
+            <div style={{ display: "flex", gap: 10, alignItems: "flex-end" }}>
+              <textarea value={typed} onChange={e => setTyped(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendTyped(); } }} placeholder="Type your argument..." rows={2} style={textareaStyle} />
+              <button onClick={sendTyped} disabled={!typed.trim() || phase === "thinking" || phase === "aiTurn"} style={sendBtn(typed.trim() && phase !== "thinking" && phase !== "aiTurn", C.ember)}>Send</button>
+            </div>
+            <button onClick={() => setTypeMode(false)} style={{ marginTop: 12, background: "transparent", border: "none", color: C.faint, fontSize: 11.5, fontFamily: BODY, cursor: "pointer" }}>Back to voice</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ===== Formal debate (structured: openings → cross-ex → closings) ===== */
+function FormalDebateScreen({ config, onCoach }) {
+  const segsRef = useRef(buildSegments(config));
+  const segments = segsRef.current;
+
+  const [started, setStarted] = useState(false);
+  const [segIdx, setSegIdx] = useState(0);
+  const [segLeft, setSegLeft] = useState(segments[0].secs);
+  const [phase, setPhase] = useState("idle"); // idle|userReady|userTurn|thinking|aiTurn|aiReading|paused
+  const [messages, setMessages] = useState([]);
+  const [typeMode, setTypeMode] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [paused, setPaused] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+
+  const speech = useSpeech();
+  const msgsRef = useRef([]);
+  const segTimerRef = useRef(null);
+  const segTokenRef = useRef(0);
+  const segIdxRef = useRef(0);
+  const segLeftRef = useRef(segments[0].secs);
+  const phaseRef = useRef("idle");
+  const stateRef = useRef({ typeMode: false, paused: false });
+  const mountedRef = useRef(true);
+  const autoTimerRef = useRef(null);
+  const currentAITextRef = useRef("");
+  const endedRef = useRef(false);
+  const scrollRef = useRef(null);
+
+  useEffect(() => { msgsRef.current = messages; }, [messages]);
+  useEffect(() => { phaseRef.current = phase; }, [phase]);
+  useEffect(() => { stateRef.current = { typeMode, paused }; }, [typeMode, paused]);
+  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [messages, speech.interim, phase]);
+  useEffect(() => { if (!speech.supported) setTypeMode(true); }, [speech.supported]);
+  useEffect(() => () => { mountedRef.current = false; clearTimeout(autoTimerRef.current); clearInterval(segTimerRef.current); speech.stopListening(); speech.stopSpeaking(); }, []);
+
+  const userCtx = config.topic === "Objective Morality"
+    ? "The user is a SECULAR moral objectivist (NOT Christian). They ground objective morality in reason, not religion. Do not strawman them as religious."
+    : "";
+  const opp = config.side === "For" ? "Against" : "For";
+  const sysBase = `You are an elite debate opponent in a FORMAL structured debate. Topic: "${config.topic}". The user argues ${config.side}; you argue ${opp}.
+
+${userCtx}
+
+${STYLE_PROMPTS[config.style] || "STYLE — Open: Argue naturally. Use whatever approach fits the moment — questions, evidence, reframes, pressure."}
+${DIFF_PROMPTS[config.difficulty] || DIFF_PROMPTS.competitive}
+
+CRITICAL FORMAT RULES:
+- This is SPOKEN debate read aloud by text-to-speech. NEVER use markdown: no asterisks, no hashtags, no bold, no bullet points, no numbered lists, no underscores, no formatting of any kind. Write exactly as you would speak out loud — natural flowing sentences only.
+- Talk like a real debater at a podium, not like an essay. Short punchy sentences. Contractions. Direct address.
+- Use real evidence, named studies, and concrete examples. Sound like a sharp human — no hedging, no "as an AI," no meta commentary, never coach mid-round.`;
+
+  const live = (key) => SEG_LABEL[key] || key;
+
+  const clearSegTimer = () => { clearInterval(segTimerRef.current); segTimerRef.current = null; };
+  const startSegTimer = (secs, token) => {
+    clearSegTimer();
+    let left = secs; setSegLeft(left); segLeftRef.current = left;
+    segTimerRef.current = setInterval(() => {
+      if (segTokenRef.current !== token) { clearInterval(segTimerRef.current); return; }
+      left -= 1; setSegLeft(left); segLeftRef.current = left;
+      if (left === 10) SND.warning();
+      if (left <= 0) { clearInterval(segTimerRef.current); SND.expired(); onSegTimeUp(token); }
+    }, 1000);
+  };
+
+  const finish = () => {
+    if (endedRef.current) return;
+    endedRef.current = true;
+    segTokenRef.current++;
+    clearTimeout(autoTimerRef.current); clearSegTimer();
+    speech.stopAndDiscard(); speech.stopSpeaking();
+    onCoach(msgsRef.current);
+  };
+
+  const advance = (token) => {
+    if (segTokenRef.current !== token) return;
+    clearTimeout(autoTimerRef.current); clearSegTimer();
+    const next = segIdxRef.current + 1;
+    if (next >= segments.length) { finish(); return; }
+    startSegment(next);
+  };
+
+  const startSegment = (idx) => {
+    const token = ++segTokenRef.current;
+    segIdxRef.current = idx; setSegIdx(idx);
+    const seg = segments[idx];
+    startSegTimer(seg.secs, token);
+    if (seg.actor === "user") beginUserTurn(token);
+    else aiTurn(token);
+  };
+
+  const beginUserTurn = (token) => {
+    if (segTokenRef.current !== token) return;
+    if (VOICE.handsFree && speech.supported && !stateRef.current.typeMode) {
+      setPhase("userTurn");
+      autoTimerRef.current = setTimeout(() => {
+        if (segTokenRef.current === token && mountedRef.current && phaseRef.current === "userTurn" && !stateRef.current.paused) {
+          speech.startListening((t) => handleUserTurnEnd(token, t));
+        }
+      }, 500);
+    } else {
+      setPhase("userReady"); // wait for a tap to start speaking
+    }
+  };
+  const actuallyListen = (token) => {
+    setPhase("userTurn");
+    speech.startListening((t) => handleUserTurnEnd(token, t));
+  };
+
+  const handleUserTurnEnd = (token, text) => {
+    if (segTokenRef.current !== token) return;
+    const t = (text || "").trim();
+    let updated = msgsRef.current;
+    if (t) { updated = [...msgsRef.current, { role: "user", content: t }]; setMessages(updated); }
+    const seg = segments[segIdxRef.current];
+    if (seg.mode === "cx" || seg.mode === "open") {
+      if (segLeftRef.current <= 0) return advance(token);
+      if (!t) return advance(token); // silence → move on
+      aiTurn(token);
+    } else {
+      advance(token); // single user speech (opening/closing) complete
+    }
+  };
+
+  const aiTurn = async (token) => {
+    if (segTokenRef.current !== token) return;
+    const seg = segments[segIdxRef.current];
+    setPhase("thinking");
+    try {
+      const sys = sysBase + phaseInstruction(seg, seg.secs);
+      const raw = await callClaude(toApiMessages(msgsRef.current), sys);
+      if (segTokenRef.current !== token || !mountedRef.current) return;
+      const reply = cleanForSpeech(raw);
+      const updated = [...msgsRef.current, { role: "assistant", content: reply }];
+      setMessages(updated);
+      speakSeg(token, reply, () => {
+        if (segTokenRef.current !== token) return;
+        if (seg.mode === "cx" || seg.mode === "open") {
+          if (segLeftRef.current <= 0) advance(token);
+          else beginUserTurn(token);
+        } else {
+          advance(token); // single AI statement complete
+        }
+      });
+    } catch {
+      if (segTokenRef.current === token) advance(token);
+    }
+  };
+
+  const speakSeg = (token, text, onDone) => {
+    currentAITextRef.current = text;
+    const guard = () => { if (segTokenRef.current === token && mountedRef.current) onDone(); };
+    if (!VOICE.enabled) {
+      const words = (text || "").split(/\s+/).length;
+      const ms = Math.min(9000, Math.max(2600, words * 320));
+      setPhase("aiReading");
+      autoTimerRef.current = setTimeout(guard, ms);
+      return;
+    }
+    setPhase("aiTurn");
+    speech.speak(text, guard);
+  };
+
+  const onSegTimeUp = (token) => {
+    if (segTokenRef.current !== token) return;
+    const p = phaseRef.current;
+    if (p === "userTurn") speech.stopListening();        // -> handleUserTurnEnd -> advance (segLeft<=0)
+    else if (p === "aiTurn") speech.stopSpeaking();       // -> guard -> onDone -> advance (segLeft<=0)
+    else if (p === "aiReading") { clearTimeout(autoTimerRef.current); advance(token); }
+    else if (p === "userReady") advance(token);
+    else advance(token);                                  // thinking/idle
+  };
+
+  // Manual mic control (interrupt / start when not hands-free)
+  const onMic = () => {
+    const token = segTokenRef.current;
+    const seg = segments[segIdxRef.current];
+    if (phase === "userReady") { actuallyListen(token); return; }
+    if (phase === "userTurn") { speech.stopListening(); return; }
+    if (phase === "aiTurn" && seg && (seg.mode === "cx" || seg.mode === "open")) {
+      speech.stopSpeaking();
+    }
+    if (phase === "aiReading" && seg && (seg.mode === "cx" || seg.mode === "open")) {
+      clearTimeout(autoTimerRef.current);
+      beginUserTurn(segTokenRef.current);
+    }
+  };
+
+  const sendTyped = () => {
+    if (!typed.trim()) return;
+    if (phase !== "userTurn" && phase !== "userReady") return;
+    const token = segTokenRef.current;
+    speech.stopAndDiscard();
+    const t = typed.trim();
+    setTyped("");
+    handleUserTurnEnd(token, t);
+  };
+
+  const pauseFormal = () => {
+    if (!started || phase === "paused" || endedRef.current) return;
+    segTokenRef.current++;
+    clearSegTimer(); clearTimeout(autoTimerRef.current);
+    speech.stopAndDiscard(); speech.stopSpeaking();
+    setPaused(true); setPhase("paused");
+  };
+  const resumeFormal = () => {
+    setPaused(false);
+    const token = ++segTokenRef.current;
+    const seg = segments[segIdxRef.current];
+    startSegTimer(Math.max(5, segLeftRef.current), token);
+    if (seg.actor === "user") beginUserTurn(token);
+    else if (seg.mode === "cx" || seg.mode === "open") beginUserTurn(token);
+    else aiTurn(token);
+  };
+
+  const segNow = segments[segIdx] || segments[segments.length - 1];
+  const isUser = segNow.actor === "user";
+  const micColor = phase === "userTurn" ? C.cool : phase === "aiTurn" ? C.ember : C.surface;
+  const phaseLabel = {
+    idle: "Get ready", userReady: "Your turn — tap to speak", userTurn: "Listening",
+    thinking: "Opponent is thinking", aiTurn: "Opponent speaking", aiReading: "Read the opponent's turn", paused: "Paused"
+  }[phase];
+  const styleName = STYLES.find(s => s.key === config.style)?.name || config.style;
+
+  if (!started) {
+    return (
+      <div style={{ maxWidth: 560, margin: "0 auto", padding: "40px 22px 60px" }}>
+        {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+          <div style={{ fontFamily: BODY, fontSize: 10, letterSpacing: "2.5px", textTransform: "uppercase", color: C.ember, fontWeight: 700 }}>Formal Debate</div>
+          <button onClick={() => setShowSettings(true)} aria-label="Voice settings" style={{ ...chip(false), padding: "6px 9px", display: "flex", alignItems: "center" }}><GearIcon stroke={C.dim} size={14} /></button>
+        </div>
+        <h1 style={{ fontFamily: DISP, fontSize: 27, fontWeight: 800, color: C.text, margin: "0 0 6px", letterSpacing: "-0.5px" }}>{config.topic}</h1>
+        <div style={{ color: C.dim, fontSize: 13, fontFamily: BODY, marginBottom: 24 }}>You argue {config.side} · vs {styleName}</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 26 }}>
+          {segments.map((s, k) => (
+            <div key={s.key} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 15px", borderRadius: 11, background: C.surface, border: `1px solid ${s.actor === "user" ? C.coolLine : C.emberLine}` }}>
+              <span style={{ fontFamily: MONO, fontSize: 12, color: C.faint, width: 18, flexShrink: 0 }}>{k + 1}</span>
+              <span style={{ flex: 1, color: C.text, fontSize: 13.5, fontFamily: BODY, fontWeight: 600 }}>{live(s.key)}</span>
+              <span style={{ fontFamily: MONO, fontSize: 12, color: s.actor === "user" ? C.coolSoft : C.emberSoft }}>{fmt(s.secs)}</span>
+            </div>
+          ))}
+        </div>
+        <button onClick={() => { setStarted(true); setTimeout(() => startSegment(0), 50); }} style={{ width: "100%", padding: "15px 0", borderRadius: 12, border: "none", background: C.ember, color: "#fff", fontSize: 15.5, fontWeight: 700, fontFamily: DISP, cursor: "pointer", boxShadow: "0 6px 22px rgba(222,106,67,0.22)" }}>
+          Start formal debate
+        </button>
+        <p style={{ color: C.faint, fontSize: 11.5, fontFamily: BODY, marginTop: 12, lineHeight: 1.5, textAlign: "center" }}>
+          It runs through each stage automatically. {VOICE.handsFree ? "Your mic opens on your turns." : "Tap the mic to speak on your turns."}
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100vh", maxWidth: 720, margin: "0 auto", position: "relative" }}>
+      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      {paused && (
+        <div style={{ position: "fixed", inset: 0, zIndex: 50, background: "rgba(18,15,11,0.94)", backdropFilter: "blur(4px)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}>
+          <div style={{ fontFamily: BODY, fontSize: 11, letterSpacing: "2.5px", textTransform: "uppercase", color: C.goldSoft, fontWeight: 700, marginBottom: 14 }}>Paused</div>
+          <div style={{ color: C.faint, fontSize: 12.5, fontFamily: BODY, marginBottom: 26, textAlign: "center", maxWidth: 300, lineHeight: 1.55 }}>Resume restarts the current stage — {live(segNow.key).toLowerCase()} — from where the clock stands.</div>
+          <button onClick={resumeFormal} style={{ padding: "14px 46px", borderRadius: 13, border: "none", background: C.ember, color: "#fff", fontSize: 16, fontWeight: 700, fontFamily: DISP, cursor: "pointer", boxShadow: "0 6px 22px rgba(222,106,67,0.28)" }}>Resume</button>
+          {messages.length >= 2 && <button onClick={finish} style={{ marginTop: 18, background: "transparent", border: "none", color: C.dim, fontSize: 12.5, fontFamily: BODY, cursor: "pointer", textDecoration: "underline" }}>End &amp; review</button>}
+        </div>
+      )}
+
+      {/* Header */}
+      <div style={{ padding: "14px 20px 12px", borderBottom: `1px solid ${C.surfaceHi}`, flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+          <div style={{ minWidth: 0, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>
+            <span style={{ color: C.text, fontSize: 15, fontWeight: 700, fontFamily: DISP }}>{config.topic}</span>
+          </div>
+          <div style={{ display: "flex", gap: 7, flexShrink: 0 }}>
+            <button onClick={() => setShowSettings(true)} aria-label="Voice settings" style={{ ...chip(false), padding: "6px 9px", display: "flex", alignItems: "center" }}><GearIcon stroke={C.dim} size={14} /></button>
+            {phase !== "paused" && <button onClick={pauseFormal} aria-label="Pause" style={{ ...chip(false), padding: "6px 10px", display: "flex", alignItems: "center", borderColor: "rgba(201,155,78,0.4)" }}><PauseGlyph fill={C.goldSoft} /></button>}
+            <button onClick={finish} disabled={messages.length < 2} style={{ padding: "7px 15px", borderRadius: 8, border: "none", whiteSpace: "nowrap", background: messages.length < 2 ? C.line : C.ember, color: messages.length < 2 ? C.faint : "#fff", fontSize: 12, fontWeight: 700, fontFamily: BODY, cursor: messages.length < 2 ? "default" : "pointer", boxShadow: messages.length < 2 ? "none" : "0 2px 12px rgba(222,106,67,0.3)" }}>End debate ▸</button>
+          </div>
+        </div>
+        {/* Stage progress */}
+        <div style={{ display: "flex", gap: 4, marginTop: 11 }}>
+          {segments.map((s, k) => (
+            <span key={s.key} title={live(s.key)} style={{ flex: 1, height: 4, borderRadius: 2, background: k < segIdx ? C.dim : k === segIdx ? (isUser ? C.cool : C.ember) : C.surfaceHi }} />
+          ))}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 9 }}>
+          <span style={{ fontSize: 12.5, fontWeight: 700, fontFamily: BODY, color: isUser ? C.coolSoft : C.emberSoft }}>
+            <span style={{ fontFamily: MONO, fontSize: 10, color: C.faint, marginRight: 7 }}>{segIdx + 1}/{segments.length}</span>{live(segNow.key)}
+          </span>
+          <span style={{ fontFamily: MONO, fontSize: 13, fontWeight: 700, color: segLeft <= 10 ? C.ember : C.dim }}>{fmt(segLeft)}</span>
+        </div>
+      </div>
+
+      {/* Speaker Stage */}
+      <SpeakerStage phase={phase} label={phaseLabel} />
+
+      {/* Transcript */}
+      <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", padding: "16px 20px" }}>
+        {messages.map((m, i) => <Bubble key={i} role={m.role} accent={m.role === "user" ? C.cool : C.ember}>{m.content}</Bubble>)}
+        {phase === "userTurn" && speech.interim && (
+          <div style={{ color: C.coolSoft, fontSize: 14, fontFamily: BODY, fontStyle: "italic", opacity: 0.8, padding: "4px 2px" }}>{speech.interim}</div>
+        )}
+      </div>
+
+      {/* Controls */}
+      <div style={{ padding: "12px 20px 24px", flexShrink: 0, display: "flex", flexDirection: "column", alignItems: "center", borderTop: `1px solid ${C.surfaceHi}` }}>
+        {!typeMode ? (
+          <>
+            <button onClick={onMic} disabled={phase === "thinking" || ((phase === "aiTurn" || phase === "aiReading") && !segNow.mode)} style={{
+              width: 78, height: 78, borderRadius: "50%", border: "none", background: micColor,
+              cursor: (phase === "userTurn" || phase === "userReady" || ((phase === "aiTurn" || phase === "aiReading") && segNow.mode)) ? "pointer" : "default",
+              display: "flex", alignItems: "center", justifyContent: "center",
+              boxShadow: phase === "userTurn" ? "0 0 24px rgba(91,166,190,0.35)" : "none", transition: "all .2s"
+            }}>
+              {phase === "thinking" ? <Dots color={C.gold} /> : phase === "aiTurn" ? <StopIcon stroke={C.ember} /> : <MicIcon stroke={phase === "userTurn" ? "#10242B" : C.dim} />}
+            </button>
+            {phase === "userTurn" && <button onClick={() => speech.stopListening()} style={{ marginTop: 12, padding: "9px 22px", borderRadius: 22, border: `1.5px solid ${C.cool}`, background: C.coolBg, color: C.coolSoft, fontSize: 12.5, fontWeight: 700, fontFamily: BODY, cursor: "pointer" }}>Done — next stage</button>}
+            <button onClick={() => { speech.stopAndDiscard(); setTypeMode(true); }} style={{ marginTop: 12, background: "transparent", border: "none", color: C.faint, fontSize: 11.5, fontFamily: BODY, cursor: "pointer" }}>Type instead</button>
+          </>
+        ) : (
+          <div style={{ width: "100%" }}>
+            <div style={{ display: "flex", gap: 10, alignItems: "flex-end" }}>
+              <textarea value={typed} onChange={e => setTyped(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendTyped(); } }} placeholder={isUser ? "Type your turn..." : "Wait for your turn..."} rows={2} style={textareaStyle} />
+              <button onClick={sendTyped} disabled={!typed.trim() || (phase !== "userTurn" && phase !== "userReady")} style={sendBtn(typed.trim() && (phase === "userTurn" || phase === "userReady"), C.cool)}>Send</button>
+            </div>
+            <button onClick={() => setTypeMode(false)} style={{ marginTop: 12, background: "transparent", border: "none", color: C.faint, fontSize: 11.5, fontFamily: BODY, cursor: "pointer" }}>Back to voice</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ===== Speech Practice ===== */
+function SpeechPracticeScreen({ config, onCoach }) {
+  const speech = useSpeech();
+  const [phase, setPhase] = useState("ready"); // ready|speaking|done
+  const [text, setText] = useState("");
+  const [typed, setTyped] = useState("");
+  const [typeMode, setTypeMode] = useState(false);
+  const [remaining, setRemaining] = useState(config.timeLimit);
+  const [showSettings, setShowSettings] = useState(false);
+  const timerRef = useRef(null);
+  const textRef = useRef("");
+
+  useEffect(() => { if (!speech.supported) setTypeMode(true); }, [speech.supported]);
+  useEffect(() => () => { clearInterval(timerRef.current); speech.stopListening(); }, []);
+
+  const timed = config.timeLimit != null;
+  const typeName = SPEECH_TYPES.find(s => s.key === config.speechType)?.name || "Speech";
+
+  const startSpeaking = () => {
+    setPhase("speaking");
+    if (timed) {
+      let left = config.timeLimit;
+      timerRef.current = setInterval(() => {
+        left -= 1; setRemaining(left);
+        if (left === 10) SND.warning();
+        if (left <= 0) { clearInterval(timerRef.current); SND.expired(); finishSpeech(); }
+      }, 1000);
+    }
+    if (!typeMode) {
+      speech.startListening((t) => {
+        const full = textRef.current + (textRef.current ? " " : "") + (t || "").trim();
+        textRef.current = full; setText(full);
+      });
+    }
+  };
+
+  const finishSpeech = () => {
+    clearInterval(timerRef.current);
+    speech.stopAndDiscard();
+    setPhase("done");
+    const finalText = typeMode ? typed.trim() : textRef.current.trim();
+    if (finalText) {
+      onCoach([{ role: "user", content: finalText }]);
+    }
+  };
+
+  const submitTyped = () => {
+    if (!typed.trim()) return;
+    clearInterval(timerRef.current);
+    setPhase("done");
+    onCoach([{ role: "user", content: typed.trim() }]);
+  };
+
+  return (
+    <div style={{ maxWidth: 560, margin: "0 auto", padding: "40px 22px 60px" }}>
+      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+        <div style={{ fontFamily: BODY, fontSize: 10, letterSpacing: "2.5px", textTransform: "uppercase", color: C.violet, fontWeight: 700 }}>Speech Practice</div>
+        <button onClick={() => setShowSettings(true)} aria-label="Voice settings" style={{ ...chip(false), padding: "6px 9px", display: "flex", alignItems: "center" }}><GearIcon stroke={C.dim} size={14} /></button>
+      </div>
+      <h1 style={{ fontFamily: DISP, fontSize: 24, fontWeight: 800, color: C.text, margin: "0 0 6px", letterSpacing: "-0.5px" }}>{config.topic}</h1>
+      <div style={{ color: C.dim, fontSize: 13, fontFamily: BODY, marginBottom: 24 }}>{typeName} · {config.side}{timed ? ` · ${fmt(config.timeLimit)}` : ""}</div>
+
+      {phase === "ready" && (
+        <div style={{ textAlign: "center", marginTop: 40 }}>
+          <button onClick={startSpeaking} style={{ padding: "16px 40px", borderRadius: 14, border: "none", background: C.violet, color: "#fff", fontSize: 16, fontWeight: 700, fontFamily: DISP, cursor: "pointer", boxShadow: "0 6px 22px rgba(155,134,224,0.25)" }}>
+            {typeMode ? "Start writing" : "Start speaking"}
+          </button>
+          <p style={{ color: C.faint, fontSize: 12, fontFamily: BODY, marginTop: 14, lineHeight: 1.55 }}>
+            {typeMode ? "Type your speech below, then submit for grading." : "Your mic will open. Deliver your speech, then tap Done."}
+          </p>
+        </div>
+      )}
+
+      {phase === "speaking" && (
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 16 }}>
+          {timed && <div style={{ fontFamily: MONO, fontSize: 36, fontWeight: 700, color: remaining <= 10 ? C.ember : C.text, letterSpacing: "-1px" }}>{fmt(remaining)}</div>}
+
+          {!typeMode ? (
+            <>
+              <div style={{ width: 80, height: 80, borderRadius: "50%", background: C.violetBg, border: `2.5px solid ${C.violet}`, display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 0 26px rgba(155,134,224,0.35)" }}>
+                <WaveBars color={C.violet} active count={5} />
+              </div>
+              {speech.interim && <div style={{ color: C.violetSoft, fontSize: 13, fontFamily: BODY, fontStyle: "italic", textAlign: "center", maxWidth: 400 }}>{speech.interim}</div>}
+              {text && <div style={{ color: C.dim, fontSize: 12.5, fontFamily: BODY, textAlign: "center", maxWidth: 440, lineHeight: 1.55, maxHeight: 120, overflow: "auto" }}>{text}</div>}
+              <button onClick={finishSpeech} style={{ padding: "12px 30px", borderRadius: 12, border: `1.5px solid ${C.violet}`, background: C.violetBg, color: C.violetSoft, fontSize: 14, fontWeight: 700, fontFamily: BODY, cursor: "pointer" }}>Done — grade my speech</button>
+            </>
+          ) : (
+            <div style={{ width: "100%" }}>
+              <textarea value={typed} onChange={e => setTyped(e.target.value)} placeholder={`Write your ${typeName.toLowerCase()} here...`} rows={8} style={{ ...textareaStyle, minHeight: 180, fontSize: 14 }} />
+              <button onClick={submitTyped} disabled={!typed.trim()} style={{ marginTop: 12, width: "100%", padding: "14px 0", borderRadius: 12, border: "none", background: typed.trim() ? C.violet : C.line, color: typed.trim() ? "#fff" : C.faint, fontSize: 15, fontWeight: 700, fontFamily: DISP, cursor: typed.trim() ? "pointer" : "default" }}>Submit for grading</button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {phase === "done" && <div style={{ textAlign: "center", padding: 30 }}><Dots color={C.violet} /><div style={{ color: C.dim, fontSize: 12, fontFamily: BODY, marginTop: 10 }}>Analyzing your speech...</div></div>}
+    </div>
+  );
+}
+
+/* ===== Coach ===== */
+function CoachScreen({ ctx, priorRounds, onBack, onNewRound, onSaveClip, onAnalyzed, onDrill, onRematch }) {
+  const config = ctx.config;
+  const debateMessages = ctx.messages;
+  const initialAnalysis = ctx.initialAnalysis;
+
+  const userText = debateMessages.filter(m => m.role === "user").map(m => m.content).join(" ");
+  const fillers = countFillers(userText);
+
+  const [analysis, setAnalysis] = useState(initialAnalysis || null);
+  const [analysisText, setAnalysisText] = useState(initialAnalysis ? analysisToText(initialAnalysis) : "");
+  const [loading, setLoading] = useState(!initialAnalysis);
+  const [savedBreakdown, setSavedBreakdown] = useState(false);
+  const [chat, setChat] = useState([]);
+  const [phase, setPhase] = useState("idle");
+  const [typeMode, setTypeMode] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [bank, setBank] = useState(null);
+  const [bankLoading, setBankLoading] = useState(false);
+  const [judge, setJudge] = useState(null);
+  const [judgeLoading, setJudgeLoading] = useState(false);
+  const [saved, setSaved] = useState({});
+  const [showSettings, setShowSettings] = useState(false);
+  const speech = useSpeech();
+  const chatRef = useRef([]);
+  const scrollRef = useRef(null);
+
+  useEffect(() => { chatRef.current = chat; }, [chat]);
+  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [chat, bank, judge, analysis, loading]);
+  useEffect(() => { if (!speech.supported) setTypeMode(true); }, [speech.supported]);
+  useEffect(() => () => { speech.stopListening(); speech.stopSpeaking(); }, []);
+
+  const styleName = STYLES.find(s => s.key === config.style)?.name || config.style;
+  const transcript = debateMessages.map(m => `${m.role === "user" ? "DEBATER" : "OPPONENT"}: ${m.content}`).join("\n\n");
+
+  const priorText = (priorRounds && priorRounds.length)
+    ? "PRIOR ROUNDS (most recent first). Look hard for weaknesses that recur across these and this round, and put those in \"patterns\":\n" +
+      priorRounds.map(p => `- ${p.topic} (${p.side}): priority was "${p.priority || "n/a"}"; patterns: ${(p.patterns || []).join("; ") || "n/a"}`).join("\n")
+    : "";
+
+  const analysisPrompt = `You are an elite debate coach. The user argued ${config.side} on "${config.topic}"${config.format === "speech" ? "." : ` against a ${styleName} opponent.`}${config.format === "formal" ? " This was a FORMAL debate (opening statements, cross-examination both ways, then closings) — judge their structure and cross-ex performance too." : ""}${config.format === "speech" ? ` This was a SOLO SPEECH PRACTICE (${config.speechType || "opening"} statement) — there was no opponent. Grade their speech on: argument structure and flow, evidence quality, persuasive technique, clarity and pacing, and whether the speech would move a neutral audience. Be specific about what worked and what didn't.` : ""}
+
+TRANSCRIPT:
+${transcript}
+
+${priorText}
+
+Analyze the round and respond ONLY with a JSON object (no markdown, no preamble) in exactly this shape:
+{"score": <0-10 integer>, "summary": "<2-3 sentence overall read>", "priority": "<the single most crucial thing to work on>", "strengths": ["<short>"], "weaknesses": [{"quote":"<their weak line, short>","issue":"<why weak>","fix":"<the stronger line to say>"}], "patterns": ["<a weakness that recurs across the round and any prior rounds>"], "fallacies": ["<name of a logical fallacy the USER committed this round>"], "study": [{"skill":"<what to study>","why":"<why it matters for them>"}], "resources": [{"name":"<a REAL, well-known book, site, or concept>","note":"<what it helps with>"}]}
+
+Rules: 2-3 strengths, 3-5 weaknesses, 1-3 patterns (use [] only if genuinely none), 0-4 fallacies naming the standard fallacy the user committed (e.g., "Straw man", "Appeal to emotion", "False dilemma"; [] if none), 2-3 study items, 2-4 resources. Resources MUST be real and well-known (established books, the Stanford Encyclopedia of Philosophy, classic texts, reputable sites) — never invent titles or URLs; if unsure, name a concept instead. Be direct and specific; quote actual lines. The user is a secular moral objectivist (not Christian) — factor that in.`;
+
+  const chatSys = `You are an elite debate coach continuing a conversation about the user's round on "${config.topic}" (they argued ${config.side} vs a ${styleName} opponent).
+
+TRANSCRIPT:
+${transcript}
+
+Keep replies to 3-5 sentences, conversational, with exact lines they can say. NEVER use markdown — no asterisks, no bold, no bullet points, no formatting. This is read aloud. The user is a secular moral objectivist (not Christian).`;
+
+  useEffect(() => {
+    if (initialAnalysis) return; // reopened from history — use stored breakdown
+    (async () => {
+      try {
+        const r = await callClaude([{ role: "user", content: "Analyze my round." }], analysisPrompt);
+        let parsed = null;
+        try {
+          let clean = r.replace(/```json|```/g, "").trim();
+          const a = clean.indexOf("{"), b = clean.lastIndexOf("}");
+          if (a !== -1 && b !== -1 && b > a) clean = clean.slice(a, b + 1);
+          parsed = JSON.parse(clean);
+        } catch {}
+        const data = parsed && typeof parsed === "object" ? parsed : { text: r };
+        setAnalysis(data);
+        setAnalysisText(analysisToText(data));
+        if (onAnalyzed) onAnalyzed({ score: typeof data.score === "number" ? data.score : null, priority: data.priority || "", patterns: data.patterns || [], fallacies: data.fallacies || [], analysis: data });
+      } catch {
+        setAnalysis({ text: "Couldn't generate the breakdown — check your connection and start a new round." });
+        setAnalysisText("");
+      }
+      setLoading(false);
+    })();
+  }, []);
+
+  const ask = async (text) => {
+    const updated = [...chatRef.current, { role: "user", content: text }];
+    setChat(updated); setPhase("thinking");
+    try {
+      const apiMsgs = [COACH_SEED, { role: "assistant", content: analysisText || "Here is my breakdown of your round." }, ...updated.map(m => ({ role: m.role, content: m.content }))];
+      const raw = await callClaude(apiMsgs, chatSys);
+      const reply = cleanForSpeech(raw);
+      setChat([...updated, { role: "assistant", content: reply }]);
+      setPhase("speaking"); speech.speak(reply, () => setPhase("idle"));
+    } catch { setPhase("idle"); }
+  };
+
+  const onMic = () => {
+    if (phase === "speaking") { speech.stopSpeaking(); setPhase("idle"); return; }
+    if (phase === "idle") { setPhase("listening"); speech.startListening((t) => { setPhase("idle"); if (t && t.trim()) ask(t.trim()); }); }
+    else if (phase === "listening") speech.stopListening();
+  };
+  const sendTyped = () => { if (!typed.trim() || phase === "thinking" || phase === "speaking") return; ask(typed.trim()); setTyped(""); };
+
+  const buildBank = async () => {
+    setBankLoading(true);
+    try {
+      const r = await callClaude(
+        [{ role: "user", content: `Based on the debate above, give me my 5 strongest counters/arguments for the ${config.side} side of "${config.topic}". Respond ONLY with a JSON array, no markdown, no preamble. Each item: {"title": "short name", "line": "the punchy 1-2 sentence argument to say out loud", "evidence": "the key fact/study/example backing it"}.` }],
+        chatSys
+      );
+      let clean = r.replace(/```json|```/g, "").trim();
+      const a = clean.indexOf("["), b = clean.lastIndexOf("]");
+      if (a !== -1 && b !== -1 && b > a) clean = clean.slice(a, b + 1);
+      const parsed = JSON.parse(clean);
+      setBank(Array.isArray(parsed) && parsed.length ? parsed : "error");
+    } catch { setBank("error"); }
+    setBankLoading(false);
+  };
+
+  const buildJudge = async () => {
+    setJudgeLoading(true);
+    try {
+      const r = await callClaude(
+        [{ role: "user", content: `Act as a neutral, impartial debate judge for the round above. The DEBATER argued ${config.side}; the OPPONENT argued the other side. Judge only on argument quality, evidence, and rebuttal — not style. Respond ONLY with a JSON object, no markdown: {"winner":"You|Opponent|Draw","you":<0-10>,"opponent":<0-10>,"margin":"close|clear|decisive","reasoning":"2-4 sentences explaining the verdict, addressed to the debater as 'you'"}.` }],
+        chatSys
+      );
+      let clean = r.replace(/```json|```/g, "").trim();
+      const a = clean.indexOf("{"), b = clean.lastIndexOf("}");
+      if (a !== -1 && b !== -1 && b > a) clean = clean.slice(a, b + 1);
+      const parsed = JSON.parse(clean);
+      setJudge(parsed && typeof parsed === "object" ? parsed : "error");
+    } catch { setJudge("error"); }
+    setJudgeLoading(false);
+  };
+
+  const saveItem = (key, type, text) => { onSaveClip({ topic: config.topic, side: config.side, type, text }); setSaved(s => ({ ...s, [key]: true })); };
+  const saveBreakdown = () => {
+    if (!analysis) return;
+    const parts = [];
+    if (analysis.text) parts.push(analysis.text);
+    if (analysis.priority) parts.push("PRIORITY: " + analysis.priority);
+    if (analysis.patterns && analysis.patterns.length) parts.push("Recurring: " + analysis.patterns.join("; "));
+    if (analysis.study && analysis.study.length) parts.push("Study: " + analysis.study.map(s => s.skill).join(", "));
+    if (analysis.resources && analysis.resources.length) parts.push("Resources: " + analysis.resources.map(r => r.name).join(", "));
+    onSaveClip({ topic: config.topic, side: config.side, type: "review", text: parts.join("\n") });
+    setSavedBreakdown(true);
+  };
+
+  const sLabel = { idle: "Ask your coach", listening: "Listening", thinking: "Thinking", speaking: "Tap to stop" }[phase];
+  const sColor = { idle: C.faint, listening: C.violet, thinking: C.gold, speaking: C.green }[phase];
+  const [tab, setTab] = useState("report");
+
+  const userMsgs = debateMessages.filter(m => m.role === "user");
+  const totalWords = userText.split(/\s+/).filter(Boolean).length;
+  const avgWordsPerTurn = userMsgs.length ? Math.round(totalWords / userMsgs.length) : 0;
+
+  const TabBtn = ({ id, label, icon }) => (
+    <button onClick={() => setTab(id)} style={{
+      flex: 1, padding: "10px 0", border: "none", borderBottom: tab === id ? "2.5px solid " + C.violet : "2.5px solid transparent",
+      background: "transparent", color: tab === id ? C.violetSoft : C.faint, fontSize: 12.5, fontWeight: 700, fontFamily: BODY,
+      cursor: "pointer", transition: "all .15s", letterSpacing: "0.3px"
+    }}>{icon} {label}{id === "chat" && chat.length > 0 ? " (" + chat.length + ")" : ""}</button>
+  );
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100vh", maxWidth: 720, margin: "0 auto" }}>
+      {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      <div style={{ padding: "14px 20px 0", flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+          <div style={{ minWidth: 0, overflow: "hidden" }}>
+            <div style={{ color: C.violetSoft, fontSize: 16, fontWeight: 800, fontFamily: DISP }}>Coach</div>
+            <div style={{ color: C.faint, fontSize: 11.5, fontFamily: BODY, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{config.topic} \u00b7 {config.side}{config.format === "speech" ? " \u00b7 Speech" : config.format === "formal" ? " \u00b7 Formal" : ""}</div>
+          </div>
+          <div style={{ display: "flex", gap: 7, flexShrink: 0 }}>
+            <button onClick={() => setShowSettings(true)} style={{ ...chip(false), padding: "6px 9px", display: "flex", alignItems: "center" }}><GearIcon stroke={C.dim} size={14} /></button>
+            <button onClick={onBack} style={chip(false)}>Back</button>
+            {onRematch && !ctx.fromHistory && <button onClick={onRematch} style={{ ...chip(false), borderColor: C.emberLine, color: C.emberSoft }}>Rematch</button>}
+            <button onClick={onNewRound} style={{ ...chip(false), borderColor: C.violetLine, color: C.violetSoft }}>New round</button>
+          </div>
+        </div>
+        <div style={{ display: "flex", borderBottom: "1px solid " + C.surfaceHi }}>
+          <TabBtn id="report" label="Report" icon="\ud83d\udcca" />
+          <TabBtn id="chat" label="Ask Coach" icon="\ud83d\udcac" />
+        </div>
+      </div>
+
+      {tab === "report" && (
+        <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", padding: "20px 22px 40px" }}>
+          {loading ? (
+            <div style={{ textAlign: "center", color: C.faint, fontSize: 13, fontFamily: BODY, marginTop: 60 }}>
+              <div style={{ marginBottom: 14 }}>Breaking down your round\u2026</div><Dots color={C.violet} />
+            </div>
+          ) : (
+            <>
+              <AnalysisView data={analysis} onSave={saveBreakdown} saved={savedBreakdown} onDrill={onDrill} />
+
+              {(totalWords > 0 || fillers.total > 0) && (
+                <div style={{ display: "grid", gridTemplateColumns: fillers.total > 0 ? "1fr 1fr" : "1fr", gap: 12, marginBottom: 16, marginTop: 4 }}>
+                  <div style={{ background: C.surface, border: "1px solid " + C.line, borderRadius: 14, padding: "15px 16px" }}>
+                    <div style={{ color: C.dim, fontSize: 9.5, textTransform: "uppercase", letterSpacing: "2px", fontWeight: 700, fontFamily: BODY, marginBottom: 10 }}>Speech stats</div>
+                    <div style={{ display: "flex", gap: 16 }}>
+                      <div><div style={{ fontFamily: MONO, fontSize: 22, fontWeight: 700, color: C.coolSoft }}>{totalWords}</div><div style={{ fontSize: 9.5, color: C.faint, fontFamily: BODY }}>words</div></div>
+                      <div><div style={{ fontFamily: MONO, fontSize: 22, fontWeight: 700, color: C.dim }}>{userMsgs.length}</div><div style={{ fontSize: 9.5, color: C.faint, fontFamily: BODY }}>turns</div></div>
+                      <div><div style={{ fontFamily: MONO, fontSize: 22, fontWeight: 700, color: C.dim }}>{avgWordsPerTurn}</div><div style={{ fontSize: 9.5, color: C.faint, fontFamily: BODY }}>avg/turn</div></div>
+                    </div>
+                  </div>
+                  {fillers.total > 0 && (
+                    <div style={{ background: C.surface, border: "1px solid " + C.line, borderRadius: 14, padding: "15px 16px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                        <span style={{ fontSize: 9.5, textTransform: "uppercase", letterSpacing: "2px", fontWeight: 700, color: C.goldSoft, fontFamily: BODY }}>Fillers</span>
+                        <span style={{ fontSize: 20, fontWeight: 700, fontFamily: MONO, color: fillers.total >= 10 ? C.ember : fillers.total >= 5 ? C.goldSoft : C.dim }}>{fillers.total}</span>
+                      </div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                        {Object.entries(fillers.breakdown).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([word, count]) => (
+                          <span key={word} style={{ padding: "2px 7px", borderRadius: 5, background: C.surfaceHi, fontSize: 10, fontFamily: MONO, color: C.dim }}>{word} \u00d7{count}</span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div style={{ display: "flex", gap: 10, marginBottom: 16 }}>
+                {!judge && !judgeLoading && <button onClick={buildJudge} style={{ flex: 1, padding: "13px 0", borderRadius: 12, border: "1.5px solid " + C.line, background: C.surface, color: C.dim, fontSize: 13, fontWeight: 700, fontFamily: BODY, cursor: "pointer" }}>\ud83c\udfdb Judge round</button>}
+                {!bank && !bankLoading && <button onClick={buildBank} style={{ flex: 1, padding: "13px 0", borderRadius: 12, border: "1.5px solid rgba(201,155,78,0.3)", background: "rgba(201,155,78,0.05)", color: C.goldSoft, fontSize: 13, fontWeight: 700, fontFamily: BODY, cursor: "pointer" }}>\u2694 Counter bank</button>}
+              </div>
+              {(judgeLoading || bankLoading) && <div style={{ textAlign: "center", padding: 14 }}><Dots color={C.dim} /></div>}
+
+              {judge === "error" && <div style={{ color: C.faint, fontSize: 12, fontFamily: BODY, textAlign: "center", padding: 8 }}>Couldn\u2019t judge \u2014 try again.</div>}
+              {judge && typeof judge === "object" && (() => {
+                const youWon = judge.winner === "You", draw = judge.winner === "Draw";
+                const wc = draw ? C.gold : youWon ? C.cool : C.ember;
+                return (
+                  <div style={{ background: C.surface, border: "1.5px solid " + wc + "44", borderRadius: 16, padding: "20px 22px", marginBottom: 16, animation: "fadeUp .4s ease both" }}>
+                    <div style={{ textAlign: "center", marginBottom: 16 }}>
+                      <div style={{ fontSize: 9.5, textTransform: "uppercase", letterSpacing: "2.5px", color: C.faint, fontWeight: 700, fontFamily: BODY, marginBottom: 6 }}>Verdict</div>
+                      <div style={{ fontSize: 22, fontWeight: 800, fontFamily: DISP, color: wc }}>{draw ? "Draw" : youWon ? "You win" : "Opponent wins"}</div>
+                      {judge.margin && <div style={{ fontSize: 11, color: C.faint, fontFamily: BODY, marginTop: 4, textTransform: "capitalize" }}>{judge.margin} margin</div>}
+                    </div>
+                    <div style={{ display: "flex", gap: 12, marginBottom: 16 }}>
+                      <div style={{ flex: 1, textAlign: "center", padding: "14px 0", borderRadius: 12, background: C.coolBg, border: "1px solid " + C.coolLine }}><div style={{ fontFamily: MONO, fontSize: 30, fontWeight: 800, color: C.coolSoft }}>{judge.you}</div><div style={{ fontSize: 9.5, color: C.cool, fontFamily: BODY, textTransform: "uppercase", letterSpacing: "1.5px", marginTop: 3, fontWeight: 700 }}>You</div></div>
+                      <div style={{ flex: 1, textAlign: "center", padding: "14px 0", borderRadius: 12, background: C.emberBg, border: "1px solid " + C.emberLine }}><div style={{ fontFamily: MONO, fontSize: 30, fontWeight: 800, color: C.emberSoft }}>{judge.opponent}</div><div style={{ fontSize: 9.5, color: C.ember, fontFamily: BODY, textTransform: "uppercase", letterSpacing: "1.5px", marginTop: 3, fontWeight: 700 }}>Opponent</div></div>
+                    </div>
+                    {judge.reasoning && <div style={{ color: C.dim, fontSize: 13.5, lineHeight: 1.6, fontFamily: BODY, textAlign: "center" }}>{judge.reasoning}</div>}
+                  </div>
+                );
+              })()}
+
+              {bank === "error" && <div style={{ color: C.faint, fontSize: 12, fontFamily: BODY, textAlign: "center", padding: 8 }}>Couldn\u2019t build bank \u2014 try again.</div>}
+              {Array.isArray(bank) && (
+                <div style={{ marginBottom: 16 }}>
+                  <div style={{ color: C.goldSoft, fontSize: 9.5, textTransform: "uppercase", letterSpacing: "2px", fontWeight: 700, fontFamily: BODY, marginBottom: 10 }}>Counter Bank</div>
+                  {bank.map((c, idx) => (
+                    <div key={idx} style={{ background: C.surface, border: "1px solid " + C.line, borderRadius: 14, padding: "15px 17px", marginBottom: 10, animation: "fadeUp .4s ease both", animationDelay: idx * 0.05 + "s" }}>
+                      <div style={{ color: C.goldSoft, fontSize: 14, fontWeight: 700, fontFamily: DISP, marginBottom: 6 }}>{c.title}</div>
+                      <div style={{ color: C.text, fontSize: 13.5, lineHeight: 1.6, fontFamily: BODY, marginBottom: 8 }}>{c.line}</div>
+                      {c.evidence && <div style={{ color: C.faint, fontSize: 12, lineHeight: 1.5, fontFamily: BODY, borderLeft: "2.5px solid rgba(201,155,78,0.3)", paddingLeft: 11 }}>{c.evidence}</div>}
+                      <button onClick={() => saveItem("c" + idx, "counter", c.title + ": " + c.line + (c.evidence ? " (" + c.evidence + ")" : ""))} disabled={saved["c" + idx]} style={{ ...saveBtn(saved["c" + idx]), marginTop: 10 }}>{saved["c" + idx] ? "\u2713 Saved" : "Save to Playbook"}</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {chat.length > 0 && (
+                <div style={{ borderTop: "1px solid " + C.surfaceHi, paddingTop: 16, marginTop: 8 }}>
+                  <div style={{ color: C.violetSoft, fontSize: 9.5, textTransform: "uppercase", letterSpacing: "2px", fontWeight: 700, fontFamily: BODY, marginBottom: 10 }}>Follow-up Q&A</div>
+                  {chat.map((m, ci) => <Bubble key={ci} role={m.role} accent={C.violet}>{m.content}</Bubble>)}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === "chat" && (
+        <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
+          <div style={{ flex: 1, overflowY: "auto", padding: "18px 20px" }}>
+            {chat.length === 0 && !loading && (
+              <div style={{ textAlign: "center", color: C.faint, fontSize: 13, fontFamily: BODY, marginTop: 50, lineHeight: 1.6 }}>
+                Ask follow-up questions about your round.<br />
+                <span style={{ fontSize: 11.5, color: "#574F44" }}>"How should I have countered that?" \u00b7 "What evidence would help?"</span>
+              </div>
+            )}
+            {chat.map((m, ci) => <Bubble key={ci} role={m.role} accent={C.violet}>{m.content}</Bubble>)}
+            {phase === "thinking" && <div style={{ padding: "8px 2px" }}><Dots color={C.violet} /></div>}
+          </div>
+          {!loading && (
+            <div style={{ padding: "14px 20px 26px", flexShrink: 0, borderTop: "1px solid " + C.surfaceHi }}>
+              {!typeMode ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                  <button onClick={onMic} disabled={phase === "thinking"} style={{
+                    width: 52, height: 52, borderRadius: "50%", border: "none", flexShrink: 0,
+                    background: phase === "listening" ? C.violet : phase === "speaking" ? C.green : C.surface,
+                    cursor: phase === "thinking" ? "default" : "pointer",
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    boxShadow: phase === "listening" ? "0 0 18px rgba(155,134,224,0.35)" : "none", transition: "all .2s"
+                  }}>
+                    {phase === "thinking" ? <Dots color={C.gold} /> : phase === "speaking" ? <StopIcon stroke="#fff" size={18} /> : <MicIcon stroke={phase === "listening" ? "#1A1430" : C.dim} size={18} />}
+                  </button>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ color: sColor, fontSize: 13, fontFamily: BODY, fontWeight: 700 }}>{sLabel}</div>
+                    <button onClick={() => setTypeMode(true)} style={{ background: "transparent", border: "none", color: C.faint, fontSize: 11, fontFamily: BODY, cursor: "pointer", padding: 0, marginTop: 2 }}>Type instead</button>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <div style={{ display: "flex", gap: 10, alignItems: "flex-end" }}>
+                    <textarea value={typed} onChange={e => setTyped(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendTyped(); } }} placeholder="Ask your coach\u2026" rows={2} style={textareaStyle} />
+                    <button onClick={sendTyped} disabled={!typed.trim() || phase === "thinking" || phase === "speaking"} style={sendBtn(typed.trim() && phase === "idle", C.violet)}>Send</button>
+                  </div>
+                  {speech.supported && <button onClick={() => setTypeMode(false)} style={{ marginTop: 8, background: "transparent", border: "none", color: C.faint, fontSize: 11, fontFamily: BODY, cursor: "pointer" }}>Use voice instead</button>}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ===== Playbook ===== */
+function PlaybookScreen({ items, onDelete, onBack }) {
+  const byTopic = items.reduce((acc, it) => { (acc[it.topic] = acc[it.topic] || []).push(it); return acc; }, {});
+  return (
+    <div style={{ maxWidth: 640, margin: "0 auto", padding: "38px 22px 60px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 28 }}>
+        <h1 style={{ fontFamily: DISP, fontSize: 28, fontWeight: 800, color: C.text, margin: 0, letterSpacing: "-0.5px" }}>Playbook</h1>
+        <button onClick={onBack} style={{ ...chip(false), borderColor: "rgba(201,155,78,0.4)", color: C.goldSoft }}>Back</button>
+      </div>
+      {items.length === 0 ? (
+        <div style={{ color: C.faint, fontSize: 13, fontFamily: BODY, textAlign: "center", marginTop: 60, lineHeight: 1.65 }}>
+          Nothing saved yet.<br />After a round, save your best coach lines and counters here to build a reference deck.
+        </div>
+      ) : (
+        Object.entries(byTopic).map(([topic, list]) => (
+          <div key={topic} style={{ marginBottom: 26 }}>
+            <div style={{ color: C.goldSoft, fontSize: 11, textTransform: "uppercase", letterSpacing: "1.4px", fontWeight: 700, fontFamily: BODY, marginBottom: 11 }}>{topic}</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+              {list.map(it => (
+                <div key={it.id} style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 11, padding: "13px 15px", display: "flex", gap: 10 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: "inline-block", fontSize: 9, textTransform: "uppercase", letterSpacing: "1px", color: it.type === "counter" ? C.goldSoft : C.violetSoft, fontWeight: 700, fontFamily: BODY, marginBottom: 5 }}>{it.type === "counter" ? "Counter" : "Coach note"} · {it.side}</div>
+                    <div style={{ color: C.text, fontSize: 13, lineHeight: 1.55, fontFamily: BODY, whiteSpace: "pre-wrap" }}>{it.text}</div>
+                  </div>
+                  <button onClick={() => onDelete(it.id)} style={{ flexShrink: 0, alignSelf: "flex-start", padding: "4px 9px", borderRadius: 6, border: `1px solid ${C.line}`, background: "transparent", color: C.faint, fontSize: 11, fontFamily: BODY, cursor: "pointer" }}>Delete</button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
+/* ===== History ===== */
+function HistoryScreen({ items, onOpen, onDelete, onBack }) {
+  const fallacyCounts = {};
+  items.forEach(it => (it.fallacies || []).forEach(f => { const k = f.trim(); if (k) fallacyCounts[k] = (fallacyCounts[k] || 0) + 1; }));
+  const topFallacies = Object.entries(fallacyCounts).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const maxF = topFallacies.length ? topFallacies[0][1] : 1;
+  return (
+    <div style={{ maxWidth: 640, margin: "0 auto", padding: "38px 22px 60px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
+        <h1 style={{ fontFamily: DISP, fontSize: 28, fontWeight: 800, color: C.text, margin: 0, letterSpacing: "-0.5px" }}>Past debates</h1>
+        <button onClick={onBack} style={chip(false)}>Back</button>
+      </div>
+
+      {topFallacies.length > 0 && (
+        <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 14, padding: "16px 18px", marginBottom: 22 }}>
+          <div style={{ color: C.emberSoft, fontSize: 10, textTransform: "uppercase", letterSpacing: "1.4px", fontWeight: 700, fontFamily: BODY, marginBottom: 12 }}>Fallacies you commit most</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+            {topFallacies.map(([name, count]) => (
+              <div key={name} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <span style={{ width: 130, flexShrink: 0, color: C.text, fontSize: 12.5, fontFamily: BODY, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
+                <span style={{ flex: 1, height: 7, borderRadius: 4, background: C.surfaceHi, overflow: "hidden" }}>
+                  <span style={{ display: "block", height: "100%", width: `${Math.max(8, (count / maxF) * 100)}%`, background: C.ember, borderRadius: 4 }} />
+                </span>
+                <span style={{ flexShrink: 0, color: C.faint, fontSize: 12, fontFamily: MONO }}>{count}×</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {items.length === 0 ? (
+        <div style={{ color: C.faint, fontSize: 13, fontFamily: BODY, textAlign: "center", marginTop: 50, lineHeight: 1.65 }}>
+          No debates yet.<br />Finish a round and it lands here with its breakdown — over time the coach uses these to spot what you keep getting wrong.
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {items.map(it => (
+            <div key={it.id} style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 12, padding: "13px 15px", display: "flex", gap: 12, alignItems: "center", animation: "fadeUp .35s ease both" }}>
+              <button onClick={() => onOpen(it)} style={{ flex: 1, minWidth: 0, textAlign: "left", background: "transparent", border: "none", cursor: "pointer", padding: 0 }}>
+                <div style={{ color: C.text, fontSize: 14.5, fontWeight: 700, fontFamily: DISP, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", marginBottom: 4 }}>{it.topic}</div>
+                <div style={{ color: C.faint, fontSize: 11.5, fontFamily: BODY }}>
+                  {it.side} · {STYLES.find(s => s.key === it.style)?.name || it.style}{it.format === "formal" ? " · Formal" : it.format === "speech" ? " · Speech" : ""} · {new Date(it.date).toLocaleDateString(undefined, { month: "short", day: "numeric" })}{it.priority ? "" : " · not analyzed"}
+                </div>
+              </button>
+              {typeof it.score === "number" && <div style={{ fontFamily: MONO, fontSize: 18, fontWeight: 700, color: scoreColor(it.score), flexShrink: 0 }}>{it.score}<span style={{ fontSize: 11, color: C.faint }}>/10</span></div>}
+              <button onClick={() => onDelete(it.id)} aria-label="Delete" style={{ flexShrink: 0, padding: "4px 9px", borderRadius: 6, border: `1px solid ${C.line}`, background: "transparent", color: C.faint, fontSize: 12, fontFamily: BODY, cursor: "pointer" }}>✕</button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ===== Global styles (animation + a11y) ===== */
+function GlobalStyle() {
+  return <style>{`
+    @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+    button { transition: transform .08s ease, box-shadow .2s ease, background .15s ease, border-color .15s ease, color .15s ease; }
+    button:active:not(:disabled) { transform: scale(.97); }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid ${C.coolSoft}; outline-offset: 2px; }
+    ::selection { background: ${C.emberBg}; color: ${C.text}; }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; } }
+  `}</style>;
+}
+
+/* ===== shared style helpers ===== */
+function chip(active) {
+  return { padding: "7px 13px", borderRadius: 8, border: `1px solid ${active ? C.dim : C.line}`, background: active ? C.surfaceHi : "transparent", color: C.dim, fontSize: 11.5, fontWeight: 600, fontFamily: BODY, cursor: "pointer", whiteSpace: "nowrap" };
+}
+function saveBtn(done) {
+  return { padding: "6px 12px", borderRadius: 7, border: `1px solid ${done ? "rgba(115,192,145,0.4)" : C.line}`, background: done ? "rgba(115,192,145,0.12)" : "transparent", color: done ? C.green : C.dim, fontSize: 10.5, fontWeight: 600, fontFamily: BODY, cursor: done ? "default" : "pointer" };
+}
+const textareaStyle = { flex: 1, padding: "11px 14px", background: C.surface, border: `1px solid ${C.line}`, borderRadius: 10, color: C.text, fontSize: 14, fontFamily: BODY, resize: "none", outline: "none", lineHeight: 1.5 };
+function sendBtn(on, accent) {
+  return { padding: "11px 19px", borderRadius: 10, border: "none", height: 44, background: on ? accent : C.line, color: on ? "#fff" : C.faint, fontSize: 13, fontWeight: 700, fontFamily: BODY, cursor: on ? "pointer" : "default" };
+}
+
+/* ===== App ===== */
+function App() {
+  const [screen, setScreen] = useState("setup");
+  const [config, setConfig] = useState(null);
+  const [playbook, setPlaybook] = useState(() => loadPlaybook());
+  const [history, setHistory] = useState(() => loadHistory());
+  const [coachCtx, setCoachCtx] = useState(null);
+  const [prevScreen, setPrevScreen] = useState("setup");
+
+  useEffect(() => { persistPlaybook(playbook); }, [playbook]);
+  useEffect(() => { persistHistory(history); }, [history]);
+
+  const addClip = (clip) => setPlaybook(p => [{ ...clip, id: Date.now() + "-" + Math.random().toString(36).slice(2, 7), savedAt: Date.now() }, ...p]);
+  const delClip = (id) => setPlaybook(p => p.filter(x => x.id !== id));
+  const delHistory = (id) => setHistory(h => h.filter(x => x.id !== id));
+
+  const startDebate = (cfg) => { setConfig(cfg); setScreen("debate"); };
+
+  const endDebate = (msgs) => {
+    const cfg = { topic: config.topic, side: config.side, style: config.style, difficulty: config.difficulty || "competitive", timeLimit: config.timeLimit, format: config.format || "open", openSecs: config.openSecs, cxSecs: config.cxSecs, closeSecs: config.closeSecs, rebuttalSecs: config.rebuttalSecs, speechType: config.speechType };
+    const entry = { id: Date.now() + "-" + Math.random().toString(36).slice(2, 7), date: Date.now(), ...cfg, messages: msgs, score: null, priority: "", patterns: [], fallacies: [], analysis: null };
+    setHistory(h => [entry, ...h]);
+    setCoachCtx({ config: cfg, messages: msgs, entryId: entry.id, initialAnalysis: null, fromHistory: false });
+    setScreen("coach");
+  };
+  const onAnalyzed = (entryId, patch) => setHistory(h => h.map(e => e.id === entryId ? { ...e, ...patch } : e));
+  const openHistory = (entry) => {
+    setCoachCtx({ config: { topic: entry.topic, side: entry.side, style: entry.style, difficulty: entry.difficulty || "competitive", timeLimit: entry.timeLimit, format: entry.format || "open", openSecs: entry.openSecs, cxSecs: entry.cxSecs, closeSecs: entry.closeSecs }, messages: entry.messages, entryId: entry.id, initialAnalysis: entry.analysis || null, fromHistory: true });
+    setScreen("coach");
+  };
+  const drillWeakness = (focus) => {
+    if (!coachCtx) return;
+    const c = coachCtx.config;
+    setConfig({ topic: c.topic, side: c.side, style: c.style, difficulty: c.difficulty || "competitive", format: "open", timeLimit: c.timeLimit ?? 60, totalSecs: null, focus });
+    setScreen("debate");
+  };
+
+  const priorRounds = coachCtx ? history.filter(h => h.id !== coachCtx.entryId && h.analysis).slice(0, 5) : [];
+
+  return (
+    <div style={{ minHeight: "100vh", background: C.bg, color: C.text, backgroundImage: `radial-gradient(120% 60% at 50% -10%, ${C.glow} 0%, ${C.bg} 60%)` }}>
+      <link href={FONT_LINK} rel="stylesheet" />
+      <GlobalStyle />
+      {screen === "setup" && <SetupScreen onStart={startDebate} onPlaybook={() => { setPrevScreen("setup"); setScreen("playbook"); }} onHistory={() => setScreen("history")} playbookCount={playbook.length} historyCount={history.length} history={history} />}
+      {screen === "debate" && config && (config.format === "formal"
+        ? <FormalDebateScreen config={config} onCoach={endDebate} />
+        : config.format === "speech"
+        ? <SpeechPracticeScreen config={config} onCoach={endDebate} />
+        : <DebateScreen config={config} onCoach={endDebate} />)}
+      {screen === "coach" && coachCtx && <CoachScreen ctx={coachCtx} priorRounds={priorRounds} onBack={() => setScreen(coachCtx.fromHistory ? "history" : "setup")} onNewRound={() => setScreen("setup")} onSaveClip={addClip} onAnalyzed={(patch) => onAnalyzed(coachCtx.entryId, patch)} onDrill={drillWeakness} onRematch={() => { if (!coachCtx) return; const c = coachCtx.config; setConfig({ ...c, totalSecs: null, focus: undefined }); setScreen("debate"); }} />}
+      {screen === "playbook" && <PlaybookScreen items={playbook} onDelete={delClip} onBack={() => setScreen(prevScreen)} />}
+      {screen === "history" && <HistoryScreen items={history} onOpen={openHistory} onDelete={delHistory} onBack={() => setScreen("setup")} />}
+    </div>
+  );
+}
+
+
+/* ===== API key gate + root (bring-your-own-key) ===== */
+function ApiKeyGate({ onSave }) {
+  const [val, setVal] = useState("");
+  const ok = val.trim().startsWith("sk-");
+  return (
+    <div style={{ minHeight: "100vh", background: C.bg, display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
+      <div style={{ maxWidth: 420, width: "100%" }}>
+        <h1 style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 24, fontWeight: 700, color: C.text, margin: 0, letterSpacing: "-0.5px" }}>Debate Sparring</h1>
+        <p style={{ color: C.dim, fontSize: 13, fontFamily: "'Inter',sans-serif", lineHeight: 1.55, marginTop: 8 }}>
+          Paste your Anthropic API key to start. It's stored only in this browser and sent straight to Anthropic — it is never saved into this site or shared with anyone.
+        </p>
+        <input value={val} onChange={e => setVal(e.target.value)} placeholder="sk-ant-..." type="password" autoComplete="off" spellCheck={false}
+          style={{ width: "100%", marginTop: 18, padding: "12px 14px", background: C.panel, border: "1px solid " + C.border, borderRadius: 8, color: C.text, fontSize: 14, fontFamily: "'Inter',sans-serif", outline: "none", boxSizing: "border-box" }} />
+        <button onClick={() => ok && onSave(val.trim())} disabled={!ok}
+          style={{ width: "100%", marginTop: 12, padding: "13px 0", borderRadius: 10, border: "none", background: ok ? C.terra : C.border, color: ok ? "#fff" : C.faint, fontSize: 15, fontWeight: 700, fontFamily: "'Space Grotesk',sans-serif", cursor: ok ? "pointer" : "default" }}>
+          Start
+        </button>
+        <p style={{ color: C.faint, fontSize: 11, fontFamily: "'Inter',sans-serif", lineHeight: 1.5, marginTop: 14 }}>
+          Get a key at console.anthropic.com → API Keys. Tip: set a monthly spend limit there so this private tool can never run up a surprise bill.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function Root() {
+  const [key, setKey] = useState(() => { try { return localStorage.getItem("anthropic_key") || ""; } catch { return ""; } });
+  if (key) window.__ANTHROPIC_KEY = key;
+  if (!key) return <ApiKeyGate onSave={k => { try { localStorage.setItem("anthropic_key", k); } catch {} window.__ANTHROPIC_KEY = k; setKey(k); }} />;
+  return (
+    <React.Fragment>
+      <App />
+      <button onClick={() => { if (window.confirm("Re-enter your API key?")) { try { localStorage.removeItem("anthropic_key"); } catch {} setKey(""); } }}
+        style={{ position: "fixed", left: 10, bottom: 10, zIndex: 60, background: "transparent", border: "1px solid " + C.border, color: C.faint, fontSize: 10, padding: "4px 8px", borderRadius: 6, cursor: "pointer", fontFamily: "'Inter',sans-serif" }}>
+        API key
+      </button>
+    </React.Fragment>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<Root />);
+
+</script>
+</body>
+</html>
